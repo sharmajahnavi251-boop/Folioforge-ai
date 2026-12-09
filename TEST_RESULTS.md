@@ -49,7 +49,7 @@ Executed immediately after `restart_dev_server`:
 
 | # | Area | Upgrade & Verification |
 | :--- | :--- | :--- |
-| **1** | **Vercel Node Serverless + SPA Routing** | `api/index.ts` exports cached Express handler for `@vercel/node@5`; `vercel.json` maps `/api/(.*)` -> `/api/index` and rewrites SPA paths (`/studio`, `/p/:slug`) to `/index.html`. |
+| **1** | **Vercel Node Serverless + SPA Routing** | `api/index.ts` exports cached Express handler for Vercel's auto-detected Node.js runtime; `vercel.json` maps `/api/(.*)` -> `/api/index` and rewrites SPA paths (`/studio`, `/p/:slug`) to `/index.html`. |
 | **2** | **Draft vs. Published Snapshot Isolation** | Private `/portfolios/{uid}` drafts are owner-only in `firestore.rules`. Publishing syncs a clean snapshot into `/publicPortfolios/{slug}`; unpublishing deletes `/publicPortfolios/{slug}` and flips `/slugs/{slug}.published = false` atomically. Unpublished `/opportunities` briefs never leave `/portfolios/{uid}`. |
 | **3** | **Client Inquiry Delivery & Inbox** | Public inquiry form validates email/lengths + honeypot server-side (`POST /api/public/inquiry`), writes via `server/publicFirestore.ts`, and surfaces inquiries privately in Studio's `Client Inbox` (`new` / `replied` / `archived`). Verified `400` validation and `201` honeypot drop live. |
 | **4** | **Direct Image Storage** | Client compression (`src/lib/mediaUpload.ts`) writes safe base64 payloads to `/portfolioMedia/{uid}/items/{id}` (protected by owner-only rules & strict MIME/byte validation in `firestore.rules` + `tests/portfolio.test.ts`), served over `/api/media/:uid/:mediaId`. |

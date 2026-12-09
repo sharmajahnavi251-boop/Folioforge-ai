@@ -62,7 +62,7 @@
 - **Database & Security**: Cloud Firestore (`ai-studio-freelancerportfo-2070d60d-f568-4b00-acda-d100340e9d4e`) with strict `firestore.rules` schema validation and atomic `runTransaction` unique slug reservations
 - **Backend Server**:
   - Local Dev / Cloud Run: Node.js + Express (`server.ts`, `"start": "node server.ts"`)
-  - Vercel Serverless Deployment: `vercel.json` + `api/index.ts` (`@vercel/node@5`, `/api/(.*)` -> `/api/index`, SPA fallback to `/index.html`)
+  - Vercel Serverless Deployment: `vercel.json` + `api/index.ts` (auto-detected Node.js Serverless runtime, `/api/(.*)` -> `/api/index`, SPA fallback to `/index.html`)
 - **AI Engine**: `@google/genai` (`gemini-4-hydrogen`, server-side only; `GEMINI_API_KEY` is never exposed to browser code)
 
 ---

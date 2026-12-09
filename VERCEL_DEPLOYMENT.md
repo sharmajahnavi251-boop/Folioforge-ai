@@ -8,7 +8,7 @@
 
 ## 1. Architecture Configured in This Repository
 
-- **`api/index.ts`**: Exports a cached Express serverless handler (`createApp({ enableVite: false })`) compatible with Vercel Node.js Serverless Functions (`@vercel/node@5`).
+- **`api/index.ts`**: Exports a cached Express serverless handler (`createApp({ enableVite: false })`) compatible with Vercel's auto-detected Node.js Serverless Functions runtime.
 - **`vercel.json`**:
   - Builds the static SPA using `npm run build` into `dist/`.
   - Routes all `/api/(.*)` traffic (`/api/health`, `/api/ai/*`, `/api/github/analyze`, `/api/public/portfolio-chat`, `/api/public/inquiry`, `/api/media/:uid/:mediaId`) to `/api/index`.
