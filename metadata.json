@@ -1,0 +1,6 @@
+{
+  "name": "Freelancer Portfolio Builder",
+  "description": "Create, preview, and publish a professional freelancer portfolio with real project evidence, skills, contact links, and a unique public URL without writing code.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

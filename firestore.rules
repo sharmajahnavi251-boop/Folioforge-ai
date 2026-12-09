@@ -1,0 +1,767 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSlug(slug) {
+      return slug is string &&
+        slug.size() >= 3 &&
+        slug.size() <= 60 &&
+        slug.matches('^[a-z0-9]+(?:-[a-z0-9]+)*$') &&
+        !(slug in ['api', 'studio', 'admin', 'login', 'register', 'signup', 'signin', 'logout', 'p', 'assets', 'health', 'showcase']);
+    }
+
+    function isSafeUrlOrEmpty(val) {
+      return val is string &&
+        val.size() <= 500 &&
+        (
+          val == '' ||
+          val.matches('^https?://.*') ||
+          (val.matches('^/src/assets/images/[A-Za-z0-9_.-]+$') && !val.matches('.*\\.\\..*'))
+        );
+    }
+
+    function isSafeGithubRepoUrl(val) {
+      return val is string &&
+        val.size() >= 19 &&
+        val.size() <= 500 &&
+        val.matches('^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?$');
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'name', 'email', 'photoUrl', 'createdAt', 'updatedAt']) &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        (!('photoUrl' in data) || isSafeUrlOrEmpty(data.photoUrl)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSlugReservation(data, slugParam) {
+      return data.keys().hasAll(['slug', 'ownerId', 'portfolioId', 'published', 'updatedAt']) &&
+        data.keys().hasOnly(['slug', 'ownerId', 'portfolioId', 'targetType', 'published', 'updatedAt']) &&
+        data.slug == slugParam &&
+        isValidSlug(data.slug) &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.portfolioId) &&
+        (!('targetType' in data) || data.targetType in ['primary', 'tailored']) &&
+        ((!('targetType' in data) || data.targetType == 'primary') ? data.portfolioId == request.auth.uid : data.portfolioId != request.auth.uid) &&
+        data.published is bool &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidPortfolio(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'slug', 'published', 'template', 'accent', 'fullName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'slug', 'published', 'publishedAt', 'template', 'accent',
+          'fullName', 'headline', 'tagline', 'bio', 'location', 'availability', 'avatarUrl',
+          'experienceYears', 'completedProjectsLabel', 'educationOrFocus',
+          'contactEmail', 'contactWebsite', 'contactGithub', 'contactLinkedin',
+          'contactDribbble', 'contactTwitter', 'contactBookingUrl', 'contactCtaLabel',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidSlug(data.slug) &&
+        data.published is bool &&
+        (!('publishedAt' in data) || data.publishedAt == null || data.publishedAt is timestamp) &&
+        data.template in ['editorial', 'noir'] &&
+        data.accent in ['cobalt', 'emerald', 'amber', 'crimson'] &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 80 &&
+        (!('headline' in data) || (data.headline is string && data.headline.size() <= 120)) &&
+        (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 240)) &&
+        (!('bio' in data) || (data.bio is string && data.bio.size() <= 1500)) &&
+        (!('location' in data) || (data.location is string && data.location.size() <= 80)) &&
+        (!('availability' in data) || (data.availability is string && data.availability.size() <= 80)) &&
+        (!('avatarUrl' in data) || isSafeUrlOrEmpty(data.avatarUrl)) &&
+        (!('experienceYears' in data) || (data.experienceYears is string && data.experienceYears.size() <= 40)) &&
+        (!('completedProjectsLabel' in data) || (data.completedProjectsLabel is string && data.completedProjectsLabel.size() <= 60)) &&
+        (!('educationOrFocus' in data) || (data.educationOrFocus is string && data.educationOrFocus.size() <= 140)) &&
+        (!('contactEmail' in data) || (data.contactEmail is string && data.contactEmail.size() <= 120)) &&
+        (!('contactWebsite' in data) || isSafeUrlOrEmpty(data.contactWebsite)) &&
+        (!('contactGithub' in data) || isSafeUrlOrEmpty(data.contactGithub)) &&
+        (!('contactLinkedin' in data) || isSafeUrlOrEmpty(data.contactLinkedin)) &&
+        (!('contactDribbble' in data) || isSafeUrlOrEmpty(data.contactDribbble)) &&
+        (!('contactTwitter' in data) || isSafeUrlOrEmpty(data.contactTwitter)) &&
+        (!('contactBookingUrl' in data) || isSafeUrlOrEmpty(data.contactBookingUrl)) &&
+        (!('contactCtaLabel' in data) || (data.contactCtaLabel is string && data.contactCtaLabel.size() <= 60)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTailoredPortfolio(data) {
+      return data.keys().hasAll([
+          'ownerId', 'basePortfolioId', 'slug', 'published', 'approved',
+          'opportunityTitle', 'matchPercentage', 'evidenceBackedCount', 'totalRequiredSkills',
+          'template', 'accent', 'fullName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'basePortfolioId', 'slug', 'published', 'publishedAt', 'approved', 'approvedAt',
+          'opportunityTitle', 'requirementExcerpt', 'matchPercentage', 'evidenceBackedCount', 'totalRequiredSkills',
+          'matchedSkillNames', 'missingSkillNames', 'recommendations',
+          'template', 'accent', 'fullName', 'headline', 'tagline', 'bio', 'location', 'availability', 'avatarUrl',
+          'experienceYears', 'completedProjectsLabel', 'educationOrFocus',
+          'contactEmail', 'contactWebsite', 'contactGithub', 'contactLinkedin',
+          'contactDribbble', 'contactTwitter', 'contactBookingUrl', 'contactCtaLabel',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId == request.auth.uid &&
+        data.basePortfolioId == request.auth.uid &&
+        isValidSlug(data.slug) &&
+        data.published is bool &&
+        data.approved is bool &&
+        (!data.published || data.approved == true) &&
+        (!('publishedAt' in data) || data.publishedAt == null || data.publishedAt is timestamp) &&
+        (!('approvedAt' in data) || data.approvedAt == null || data.approvedAt is timestamp) &&
+        data.opportunityTitle is string && data.opportunityTitle.size() >= 1 && data.opportunityTitle.size() <= 120 &&
+        (!('requirementExcerpt' in data) || (data.requirementExcerpt is string && data.requirementExcerpt.size() <= 400)) &&
+        data.matchPercentage is number && data.matchPercentage >= 0 && data.matchPercentage <= 100 &&
+        data.evidenceBackedCount is number && data.evidenceBackedCount >= 0 && data.evidenceBackedCount <= 50 &&
+        data.totalRequiredSkills is number && data.totalRequiredSkills >= 0 && data.totalRequiredSkills <= 50 &&
+        (!('matchedSkillNames' in data) || (data.matchedSkillNames is list && data.matchedSkillNames.size() <= 25 && (data.matchedSkillNames.size() == 0 || (data.matchedSkillNames[0] is string && data.matchedSkillNames[0].size() <= 80)))) &&
+        (!('missingSkillNames' in data) || (data.missingSkillNames is list && data.missingSkillNames.size() <= 25 && (data.missingSkillNames.size() == 0 || (data.missingSkillNames[0] is string && data.missingSkillNames[0].size() <= 80)))) &&
+        (!('recommendations' in data) || (data.recommendations is list && data.recommendations.size() <= 10 && (data.recommendations.size() == 0 || (data.recommendations[0] is string && data.recommendations[0].size() <= 240)))) &&
+        data.template in ['editorial', 'noir'] &&
+        data.accent in ['cobalt', 'emerald', 'amber', 'crimson'] &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 80 &&
+        (!('headline' in data) || (data.headline is string && data.headline.size() <= 120)) &&
+        (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 240)) &&
+        (!('bio' in data) || (data.bio is string && data.bio.size() <= 1500)) &&
+        (!('location' in data) || (data.location is string && data.location.size() <= 80)) &&
+        (!('availability' in data) || (data.availability is string && data.availability.size() <= 80)) &&
+        (!('avatarUrl' in data) || isSafeUrlOrEmpty(data.avatarUrl)) &&
+        (!('experienceYears' in data) || (data.experienceYears is string && data.experienceYears.size() <= 40)) &&
+        (!('completedProjectsLabel' in data) || (data.completedProjectsLabel is string && data.completedProjectsLabel.size() <= 60)) &&
+        (!('educationOrFocus' in data) || (data.educationOrFocus is string && data.educationOrFocus.size() <= 140)) &&
+        (!('contactEmail' in data) || (data.contactEmail is string && data.contactEmail.size() <= 120)) &&
+        (!('contactWebsite' in data) || isSafeUrlOrEmpty(data.contactWebsite)) &&
+        (!('contactGithub' in data) || isSafeUrlOrEmpty(data.contactGithub)) &&
+        (!('contactLinkedin' in data) || isSafeUrlOrEmpty(data.contactLinkedin)) &&
+        (!('contactDribbble' in data) || isSafeUrlOrEmpty(data.contactDribbble)) &&
+        (!('contactTwitter' in data) || isSafeUrlOrEmpty(data.contactTwitter)) &&
+        (!('contactBookingUrl' in data) || isSafeUrlOrEmpty(data.contactBookingUrl)) &&
+        (!('contactCtaLabel' in data) || (data.contactCtaLabel is string && data.contactCtaLabel.size() <= 60)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSkill(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'category', 'proficiency', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'name', 'category', 'proficiency', 'years', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 50 &&
+        data.proficiency in ['Core', 'Advanced', 'Working'] &&
+        (!('years' in data) || (data.years is string && data.years.size() <= 24)) &&
+        data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProject(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'technologies', 'featured', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'ownerId', 'title', 'role', 'year', 'category', 'summary', 'outcome',
+          'technologies', 'skillIds', 'liveUrl', 'repoUrl', 'coverImage', 'evidenceImages',
+          'featured', 'sortOrder', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+        (!('role' in data) || (data.role is string && data.role.size() <= 80)) &&
+        (!('year' in data) || (data.year is string && data.year.size() <= 20)) &&
+        (!('category' in data) || (data.category is string && data.category.size() <= 50)) &&
+        (!('summary' in data) || (data.summary is string && data.summary.size() <= 1200)) &&
+        (!('outcome' in data) || (data.outcome is string && data.outcome.size() <= 300)) &&
+        data.technologies is list &&
+        data.technologies.size() <= 12 &&
+        (data.technologies.size() == 0 || (data.technologies[0] is string && data.technologies[0].size() <= 40)) &&
+        (!('skillIds' in data) || (
+          data.skillIds is list &&
+          data.skillIds.size() <= 25 &&
+          (data.skillIds.size() == 0 || (data.skillIds[0] is string && data.skillIds[0].size() >= 1 && data.skillIds[0].size() <= 64))
+        )) &&
+        (!('liveUrl' in data) || isSafeUrlOrEmpty(data.liveUrl)) &&
+        (!('repoUrl' in data) || isSafeUrlOrEmpty(data.repoUrl)) &&
+        (!('coverImage' in data) || isSafeUrlOrEmpty(data.coverImage)) &&
+        (!('evidenceImages' in data) || (
+          data.evidenceImages is list &&
+          data.evidenceImages.size() <= 4 &&
+          (data.evidenceImages.size() < 1 || isSafeUrlOrEmpty(data.evidenceImages[0])) &&
+          (data.evidenceImages.size() < 2 || isSafeUrlOrEmpty(data.evidenceImages[1])) &&
+          (data.evidenceImages.size() < 3 || isSafeUrlOrEmpty(data.evidenceImages[2])) &&
+          (data.evidenceImages.size() < 4 || isSafeUrlOrEmpty(data.evidenceImages[3]))
+        )) &&
+        data.featured is bool &&
+        data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTestimonial(data, userId) {
+      return data.keys().hasAll(['ownerId', 'quote', 'author', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'quote', 'author', 'role', 'organization', 'sortOrder', 'createdAt', 'updatedAt']) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.quote is string && data.quote.size() >= 1 && data.quote.size() <= 600 &&
+        data.author is string && data.author.size() >= 1 && data.author.size() <= 80 &&
+        (!('role' in data) || (data.role is string && data.role.size() <= 80)) &&
+        (!('organization' in data) || (data.organization is string && data.organization.size() <= 80)) &&
+        data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGithubEvidence(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'repoFullName', 'repoUrl', 'stars', 'forks',
+          'recentCommitCount', 'totalCommits', 'contributorCount', 'hasReadme',
+          'languages', 'topics', 'topContributors', 'matchedSkillIds',
+          'sortOrder', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'projectId', 'repoFullName', 'repoUrl', 'description',
+          'defaultBranch', 'licenseName', 'stars', 'forks', 'openIssues',
+          'recentCommitCount', 'totalCommits', 'contributorCount', 'hasReadme',
+          'lastUpdatedAt', 'fetchedAt', 'languages', 'topics', 'topContributors',
+          'matchedSkillIds', 'sortOrder', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        (!('projectId' in data) || (data.projectId is string && data.projectId.size() <= 64)) &&
+        data.repoFullName is string && data.repoFullName.size() >= 3 && data.repoFullName.size() <= 140 &&
+        isSafeGithubRepoUrl(data.repoUrl) &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 500)) &&
+        (!('defaultBranch' in data) || (data.defaultBranch is string && data.defaultBranch.size() <= 60)) &&
+        (!('licenseName' in data) || (data.licenseName is string && data.licenseName.size() <= 60)) &&
+        data.stars is number && data.stars >= 0 && data.stars <= 10000000 &&
+        data.forks is number && data.forks >= 0 && data.forks <= 10000000 &&
+        (!('openIssues' in data) || (data.openIssues is number && data.openIssues >= 0 && data.openIssues <= 10000000)) &&
+        data.recentCommitCount is number && data.recentCommitCount >= 0 && data.recentCommitCount <= 1000000 &&
+        data.totalCommits is number && data.totalCommits >= 0 && data.totalCommits <= 10000000 &&
+        data.contributorCount is number && data.contributorCount >= 0 && data.contributorCount <= 1000000 &&
+        data.hasReadme is bool &&
+        (!('lastUpdatedAt' in data) || (data.lastUpdatedAt is string && data.lastUpdatedAt.size() <= 64)) &&
+        (!('fetchedAt' in data) || (data.fetchedAt is string && data.fetchedAt.size() <= 64)) &&
+        data.languages is list &&
+        data.languages.size() <= 12 &&
+        (data.languages.size() == 0 || (
+          data.languages[0] is map &&
+          data.languages[0].keys().hasOnly(['name', 'bytes', 'percentage']) &&
+          data.languages[0].name is string && data.languages[0].name.size() <= 60 &&
+          data.languages[0].bytes is number &&
+          data.languages[0].percentage is number
+        )) &&
+        data.topics is list &&
+        data.topics.size() <= 15 &&
+        (data.topics.size() == 0 || (data.topics[0] is string && data.topics[0].size() <= 60)) &&
+        data.topContributors is list &&
+        data.topContributors.size() <= 8 &&
+        (data.topContributors.size() == 0 || (
+          data.topContributors[0] is map &&
+          data.topContributors[0].keys().hasOnly(['login', 'avatarUrl', 'contributions', 'htmlUrl']) &&
+          data.topContributors[0].login is string && data.topContributors[0].login.size() <= 80 &&
+          isSafeUrlOrEmpty(data.topContributors[0].avatarUrl) &&
+          data.topContributors[0].contributions is number &&
+          isSafeUrlOrEmpty(data.topContributors[0].htmlUrl)
+        )) &&
+        data.matchedSkillIds is list &&
+        data.matchedSkillIds.size() <= 25 &&
+        (data.matchedSkillIds.size() == 0 || (data.matchedSkillIds[0] is string && data.matchedSkillIds[0].size() >= 1 && data.matchedSkillIds[0].size() <= 64)) &&
+        data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOpportunityAnalysis(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'opportunityTitle', 'requirementExcerpt', 'matchPercentage',
+          'evidenceBackedCount', 'totalRequiredSkills', 'matchedSkillNames',
+          'missingSkillNames', 'relevantProjectIds', 'recommendations',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'opportunityTitle', 'requirementExcerpt', 'matchPercentage',
+          'evidenceBackedCount', 'totalRequiredSkills', 'matchedSkillNames',
+          'missingSkillNames', 'relevantProjectIds', 'recommendations',
+          'tailoredPortfolioId', 'tailoredSlug', 'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.opportunityTitle is string && data.opportunityTitle.size() >= 1 && data.opportunityTitle.size() <= 120 &&
+        data.requirementExcerpt is string && data.requirementExcerpt.size() >= 1 && data.requirementExcerpt.size() <= 600 &&
+        data.matchPercentage is number && data.matchPercentage >= 0 && data.matchPercentage <= 100 &&
+        data.evidenceBackedCount is number && data.evidenceBackedCount >= 0 && data.evidenceBackedCount <= 50 &&
+        data.totalRequiredSkills is number && data.totalRequiredSkills >= 0 && data.totalRequiredSkills <= 50 &&
+        data.matchedSkillNames is list && data.matchedSkillNames.size() <= 25 &&
+        (data.matchedSkillNames.size() == 0 || (data.matchedSkillNames[0] is string && data.matchedSkillNames[0].size() <= 80)) &&
+        data.missingSkillNames is list && data.missingSkillNames.size() <= 25 &&
+        (data.missingSkillNames.size() == 0 || (data.missingSkillNames[0] is string && data.missingSkillNames[0].size() <= 80)) &&
+        data.relevantProjectIds is list && data.relevantProjectIds.size() <= 24 &&
+        (data.relevantProjectIds.size() == 0 || (data.relevantProjectIds[0] is string && data.relevantProjectIds[0].size() <= 64)) &&
+        data.recommendations is list && data.recommendations.size() <= 10 &&
+        (data.recommendations.size() == 0 || (data.recommendations[0] is string && data.recommendations[0].size() <= 240)) &&
+        (!('tailoredPortfolioId' in data) || (data.tailoredPortfolioId is string && data.tailoredPortfolioId.size() <= 128)) &&
+        (!('tailoredSlug' in data) || (data.tailoredSlug is string && data.tailoredSlug.size() <= 60)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAnalyticsEvent(data, userId) {
+      return data.keys().hasAll([
+          'portfolioOwnerId', 'portfolioSlug', 'tailoredId', 'eventType',
+          'dateKey', 'targetId', 'targetLabel', 'isTailored', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'portfolioOwnerId', 'portfolioSlug', 'tailoredId', 'eventType',
+          'dateKey', 'targetId', 'targetLabel', 'isTailored', 'createdAt'
+        ]) &&
+        data.portfolioOwnerId == userId &&
+        isValidSlug(data.portfolioSlug) &&
+        data.tailoredId is string && data.tailoredId.size() <= 128 &&
+        data.eventType in ['portfolio_view', 'project_click', 'github_click', 'contact_click'] &&
+        data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^20[0-9]{2}-[01][0-9]-[0-3][0-9]$') &&
+        data.targetId is string && data.targetId.size() <= 64 &&
+        data.targetLabel is string && data.targetLabel.size() <= 140 &&
+        data.isTailored is bool &&
+        data.createdAt == request.time;
+    }
+
+    function isParentPortfolioReadable(userId) {
+      return isOwner(userId) || (
+        exists(/databases/$(database)/documents/portfolios/$(userId)) &&
+        get(/databases/$(database)/documents/portfolios/$(userId)).data.published == true
+      );
+    }
+
+    function isTailoredPortfolioOwner(tailoredId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/tailoredPortfolios/$(tailoredId)) &&
+        get(/databases/$(database)/documents/tailoredPortfolios/$(tailoredId)).data.ownerId == request.auth.uid;
+    }
+
+    function isTailoredPortfolioReadable(tailoredId) {
+      return isTailoredPortfolioOwner(tailoredId) || (
+        exists(/databases/$(database)/documents/tailoredPortfolios/$(tailoredId)) &&
+        get(/databases/$(database)/documents/tailoredPortfolios/$(tailoredId)).data.published == true
+      );
+    }
+
+    function isAnalyticsTargetPublished(userId, eventData) {
+      return (
+        eventData.tailoredId == '' &&
+        exists(/databases/$(database)/documents/portfolios/$(userId)) &&
+        get(/databases/$(database)/documents/portfolios/$(userId)).data.published == true
+      ) || (
+        eventData.tailoredId != '' &&
+        isValidId(eventData.tailoredId) &&
+        exists(/databases/$(database)/documents/tailoredPortfolios/$(eventData.tailoredId)) &&
+        get(/databases/$(database)/documents/tailoredPortfolios/$(eventData.tailoredId)).data.ownerId == userId &&
+        get(/databases/$(database)/documents/tailoredPortfolios/$(eventData.tailoredId)).data.published == true
+      );
+    }
+
+    // --- Collection Match Blocks ---
+
+    // 0. Connectivity probe document (non-sensitive, read-only)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // 1. Private User Account PII
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) &&
+        isVerifiedOwner(userId) &&
+        isValidUserAccount(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isVerifiedOwner(userId) &&
+        isValidUserAccount(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'photoUrl', 'updatedAt']);
+      allow delete: if isValidId(userId) && isVerifiedOwner(userId);
+    }
+
+    // 2. Atomic Unique Slug Reservations (Primary & Tailored Portfolios)
+    match /slugs/{slug} {
+      allow get: if isValidSlug(slug);
+      allow list: if resource.data.published == true || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidSlug(slug) &&
+        isVerified() &&
+        isValidSlugReservation(incoming(), slug) &&
+        (
+          (
+            (!('targetType' in incoming()) || incoming().targetType == 'primary') &&
+            existsAfter(/databases/$(database)/documents/portfolios/$(request.auth.uid)) &&
+            getAfter(/databases/$(database)/documents/portfolios/$(request.auth.uid)).data.slug == slug &&
+            getAfter(/databases/$(database)/documents/portfolios/$(request.auth.uid)).data.published == incoming().published
+          ) ||
+          (
+            ('targetType' in incoming()) &&
+            incoming().targetType == 'tailored' &&
+            existsAfter(/databases/$(database)/documents/tailoredPortfolios/$(incoming().portfolioId)) &&
+            getAfter(/databases/$(database)/documents/tailoredPortfolios/$(incoming().portfolioId)).data.ownerId == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/tailoredPortfolios/$(incoming().portfolioId)).data.slug == slug &&
+            getAfter(/databases/$(database)/documents/tailoredPortfolios/$(incoming().portfolioId)).data.published == incoming().published
+          )
+        );
+      allow update: if isValidSlug(slug) &&
+        isVerified() &&
+        existing().ownerId == request.auth.uid &&
+        isValidSlugReservation(incoming(), slug) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().portfolioId == existing().portfolioId &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['published', 'updatedAt']) &&
+        (
+          (
+            (!('targetType' in existing()) || existing().targetType == 'primary') &&
+            getAfter(/databases/$(database)/documents/portfolios/$(request.auth.uid)).data.slug == slug &&
+            getAfter(/databases/$(database)/documents/portfolios/$(request.auth.uid)).data.published == incoming().published
+          ) ||
+          (
+            ('targetType' in existing()) &&
+            existing().targetType == 'tailored' &&
+            getAfter(/databases/$(database)/documents/tailoredPortfolios/$(existing().portfolioId)).data.slug == slug &&
+            getAfter(/databases/$(database)/documents/tailoredPortfolios/$(existing().portfolioId)).data.published == incoming().published
+          )
+        );
+      allow delete: if isValidSlug(slug) &&
+        isVerified() &&
+        existing().ownerId == request.auth.uid;
+    }
+
+    // 3. Portfolios Root Document
+    match /portfolios/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || (resource != null && resource.data.published == true));
+      allow list: if resource.data.published == true || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(userId) &&
+        isVerifiedOwner(userId) &&
+        isValidPortfolio(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/slugs/$(incoming().slug)) &&
+        getAfter(/databases/$(database)/documents/slugs/$(incoming().slug)).data.ownerId == userId;
+      allow update: if isValidId(userId) &&
+        isVerifiedOwner(userId) &&
+        isValidPortfolio(incoming(), userId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/slugs/$(incoming().slug)) &&
+        getAfter(/databases/$(database)/documents/slugs/$(incoming().slug)).data.ownerId == userId &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'slug', 'published', 'publishedAt', 'template', 'accent',
+            'fullName', 'headline', 'tagline', 'bio', 'location', 'availability', 'avatarUrl',
+            'experienceYears', 'completedProjectsLabel', 'educationOrFocus',
+            'contactEmail', 'contactWebsite', 'contactGithub', 'contactLinkedin',
+            'contactDribbble', 'contactTwitter', 'contactBookingUrl', 'contactCtaLabel',
+            'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['published', 'publishedAt', 'updatedAt'])
+        );
+      allow delete: if isValidId(userId) && isVerifiedOwner(userId);
+
+      // 4. Skills Subcollection
+      match /skills/{skillId} {
+        allow get: if isValidId(userId) && isValidId(skillId) && isParentPortfolioReadable(userId);
+        allow list: if isValidId(userId) && isParentPortfolioReadable(userId);
+        allow create: if isValidId(userId) && isValidId(skillId) &&
+          isVerifiedOwner(userId) &&
+          isValidSkill(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/portfolios/$(userId));
+        allow update: if isValidId(userId) && isValidId(skillId) &&
+          isVerifiedOwner(userId) &&
+          isValidSkill(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'proficiency', 'years', 'sortOrder', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(skillId) && isVerifiedOwner(userId);
+      }
+
+      // 5. Projects Subcollection
+      match /projects/{projectId} {
+        allow get: if isValidId(userId) && isValidId(projectId) && isParentPortfolioReadable(userId);
+        allow list: if isValidId(userId) && isParentPortfolioReadable(userId);
+        allow create: if isValidId(userId) && isValidId(projectId) &&
+          isVerifiedOwner(userId) &&
+          isValidProject(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/portfolios/$(userId));
+        allow update: if isValidId(userId) && isValidId(projectId) &&
+          isVerifiedOwner(userId) &&
+          isValidProject(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'role', 'year', 'category', 'summary', 'outcome',
+            'technologies', 'skillIds', 'liveUrl', 'repoUrl', 'coverImage', 'evidenceImages',
+            'featured', 'sortOrder', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(projectId) && isVerifiedOwner(userId);
+      }
+
+      // 6. Testimonials Subcollection
+      match /testimonials/{testimonialId} {
+        allow get: if isValidId(userId) && isValidId(testimonialId) && isParentPortfolioReadable(userId);
+        allow list: if isValidId(userId) && isParentPortfolioReadable(userId);
+        allow create: if isValidId(userId) && isValidId(testimonialId) &&
+          isVerifiedOwner(userId) &&
+          isValidTestimonial(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/portfolios/$(userId));
+        allow update: if isValidId(userId) && isValidId(testimonialId) &&
+          isVerifiedOwner(userId) &&
+          isValidTestimonial(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'quote', 'author', 'role', 'organization', 'sortOrder', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(testimonialId) && isVerifiedOwner(userId);
+      }
+
+      // 7. GitHub Evidence Subcollection
+      match /githubEvidence/{evidenceId} {
+        allow get: if isValidId(userId) && isValidId(evidenceId) && isParentPortfolioReadable(userId);
+        allow list: if isValidId(userId) && isParentPortfolioReadable(userId);
+        allow create: if isValidId(userId) && isValidId(evidenceId) &&
+          isVerifiedOwner(userId) &&
+          isValidGithubEvidence(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/portfolios/$(userId));
+        allow update: if isValidId(userId) && isValidId(evidenceId) &&
+          isVerifiedOwner(userId) &&
+          isValidGithubEvidence(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'projectId', 'repoFullName', 'repoUrl', 'description',
+            'defaultBranch', 'licenseName', 'stars', 'forks', 'openIssues',
+            'recentCommitCount', 'totalCommits', 'contributorCount', 'hasReadme',
+            'lastUpdatedAt', 'fetchedAt', 'languages', 'topics', 'topContributors',
+            'matchedSkillIds', 'sortOrder', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(evidenceId) && isVerifiedOwner(userId);
+      }
+
+      // 8. Private Opportunity Lab Analyses (Owner-only)
+      match /opportunities/{opportunityId} {
+        allow get: if isValidId(userId) && isValidId(opportunityId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(opportunityId) &&
+          isVerifiedOwner(userId) &&
+          isValidOpportunityAnalysis(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(opportunityId) &&
+          isVerifiedOwner(userId) &&
+          isValidOpportunityAnalysis(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'tailoredPortfolioId', 'tailoredSlug', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(opportunityId) && isVerifiedOwner(userId);
+      }
+
+      // 9. Public Client Engagement Events (Append-only on published portfolios; Owner-readable only)
+      match /analyticsEvents/{eventId} {
+        allow get: if isValidId(userId) && isValidId(eventId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(eventId) &&
+          isValidAnalyticsEvent(incoming(), userId) &&
+          isAnalyticsTargetPublished(userId, incoming());
+        allow update, delete: if false;
+      }
+    }
+
+    // 10. Opportunity-Adaptive Tailored Portfolios (Requires owner approval before publishing)
+    match /tailoredPortfolios/{tailoredId} {
+      allow get: if isValidId(tailoredId) && ((isSignedIn() && resource != null && resource.data.ownerId == request.auth.uid) || (resource != null && resource.data.published == true));
+      allow list: if resource.data.published == true || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(tailoredId) &&
+        isVerified() &&
+        isValidTailoredPortfolio(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/slugs/$(incoming().slug)) &&
+        getAfter(/databases/$(database)/documents/slugs/$(incoming().slug)).data.ownerId == request.auth.uid &&
+        getAfter(/databases/$(database)/documents/slugs/$(incoming().slug)).data.portfolioId == tailoredId;
+      allow update: if isValidId(tailoredId) &&
+        isVerified() &&
+        existing().ownerId == request.auth.uid &&
+        isValidTailoredPortfolio(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().basePortfolioId == existing().basePortfolioId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/slugs/$(incoming().slug)) &&
+        getAfter(/databases/$(database)/documents/slugs/$(incoming().slug)).data.ownerId == request.auth.uid &&
+        getAfter(/databases/$(database)/documents/slugs/$(incoming().slug)).data.portfolioId == tailoredId &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'slug', 'published', 'publishedAt', 'approved', 'approvedAt',
+            'opportunityTitle', 'requirementExcerpt', 'template', 'accent',
+            'fullName', 'headline', 'tagline', 'bio', 'location', 'availability', 'avatarUrl',
+            'experienceYears', 'completedProjectsLabel', 'educationOrFocus',
+            'contactEmail', 'contactWebsite', 'contactGithub', 'contactLinkedin',
+            'contactDribbble', 'contactTwitter', 'contactBookingUrl', 'contactCtaLabel',
+            'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['approved', 'approvedAt', 'published', 'publishedAt', 'updatedAt'])
+        );
+      allow delete: if isValidId(tailoredId) &&
+        isVerified() &&
+        existing().ownerId == request.auth.uid;
+
+      match /skills/{skillId} {
+        allow get: if isValidId(tailoredId) && isValidId(skillId) && isTailoredPortfolioReadable(tailoredId);
+        allow list: if isValidId(tailoredId) && isTailoredPortfolioReadable(tailoredId);
+        allow create: if isValidId(tailoredId) && isValidId(skillId) &&
+          isVerified() &&
+          isTailoredPortfolioOwner(tailoredId) &&
+          isValidSkill(incoming(), request.auth.uid) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(tailoredId) && isValidId(skillId) &&
+          isVerified() &&
+          isTailoredPortfolioOwner(tailoredId) &&
+          isValidSkill(incoming(), request.auth.uid) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'proficiency', 'years', 'sortOrder', 'updatedAt']);
+        allow delete: if isValidId(tailoredId) && isValidId(skillId) && isVerified() && isTailoredPortfolioOwner(tailoredId);
+      }
+
+      match /projects/{projectId} {
+        allow get: if isValidId(tailoredId) && isValidId(projectId) && isTailoredPortfolioReadable(tailoredId);
+        allow list: if isValidId(tailoredId) && isTailoredPortfolioReadable(tailoredId);
+        allow create: if isValidId(tailoredId) && isValidId(projectId) &&
+          isVerified() &&
+          isTailoredPortfolioOwner(tailoredId) &&
+          isValidProject(incoming(), request.auth.uid) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(tailoredId) && isValidId(projectId) &&
+          isVerified() &&
+          isTailoredPortfolioOwner(tailoredId) &&
+          isValidProject(incoming(), request.auth.uid) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'role', 'year', 'category', 'summary', 'outcome',
+            'technologies', 'skillIds', 'liveUrl', 'repoUrl', 'coverImage', 'evidenceImages',
+            'featured', 'sortOrder', 'updatedAt'
+          ]);
+        allow delete: if isValidId(tailoredId) && isValidId(projectId) && isVerified() && isTailoredPortfolioOwner(tailoredId);
+      }
+
+      match /testimonials/{testimonialId} {
+        allow get: if isValidId(tailoredId) && isValidId(testimonialId) && isTailoredPortfolioReadable(tailoredId);
+        allow list: if isValidId(tailoredId) && isTailoredPortfolioReadable(tailoredId);
+        allow create: if isValidId(tailoredId) && isValidId(testimonialId) &&
+          isVerified() &&
+          isTailoredPortfolioOwner(tailoredId) &&
+          isValidTestimonial(incoming(), request.auth.uid) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(tailoredId) && isValidId(testimonialId) &&
+          isVerified() &&
+          isTailoredPortfolioOwner(tailoredId) &&
+          isValidTestimonial(incoming(), request.auth.uid) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'quote', 'author', 'role', 'organization', 'sortOrder', 'updatedAt'
+          ]);
+        allow delete: if isValidId(tailoredId) && isValidId(testimonialId) && isVerified() && isTailoredPortfolioOwner(tailoredId);
+      }
+
+      match /githubEvidence/{evidenceId} {
+        allow get: if isValidId(tailoredId) && isValidId(evidenceId) && isTailoredPortfolioReadable(tailoredId);
+        allow list: if isValidId(tailoredId) && isTailoredPortfolioReadable(tailoredId);
+        allow create: if isValidId(tailoredId) && isValidId(evidenceId) &&
+          isVerified() &&
+          isTailoredPortfolioOwner(tailoredId) &&
+          isValidGithubEvidence(incoming(), request.auth.uid) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(tailoredId) && isValidId(evidenceId) &&
+          isVerified() &&
+          isTailoredPortfolioOwner(tailoredId) &&
+          isValidGithubEvidence(incoming(), request.auth.uid) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'projectId', 'repoFullName', 'repoUrl', 'description',
+            'defaultBranch', 'licenseName', 'stars', 'forks', 'openIssues',
+            'recentCommitCount', 'totalCommits', 'contributorCount', 'hasReadme',
+            'lastUpdatedAt', 'fetchedAt', 'languages', 'topics', 'topContributors',
+            'matchedSkillIds', 'sortOrder', 'updatedAt'
+          ]);
+        allow delete: if isValidId(tailoredId) && isValidId(evidenceId) && isVerified() && isTailoredPortfolioOwner(tailoredId);
+      }
+    }
+  }
+}
