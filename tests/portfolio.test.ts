@@ -16,13 +16,18 @@ import {
   buildExplicitMockAiSuggestion,
   buildExplicitMockOpportunityExtraction,
   buildExplicitMockRepresentativeReply,
+  buildExplicitMockResumeImport,
 } from '../src/lib/api.ts';
 import {
   SHOWCASE_REFERENCE_PORTFOLIO,
   computeAnalyticsSummary,
   computeDeterministicOpportunityMatch,
+  computeGithubOwnershipAssessment,
   computePortfolioEvidenceOverview,
   computePortfolioHealthScore,
+  createBlankStarterPortfolio,
+  filterAnalyticsEvents,
+  formatAnalyticsEventsToCsv,
   formatUtcDateKey,
   isValidSlug,
   normalizePortfolioRelationships,
@@ -145,6 +150,39 @@ describe('Portfolio domain validation & sanitization', () => {
     });
     expect(mockSkills.isMock).toBe(true);
     expect(mockSkills.skills?.length).toBeGreaterThan(0);
+
+    const starter = createBlankStarterPortfolio({
+      id: 'uid-99',
+      name: 'Priya Nair',
+      email: 'priya@example.com',
+      photoUrl: '',
+    });
+    expect(starter.projects).toHaveLength(0);
+    expect(starter.skills).toHaveLength(0);
+    expect(starter.githubEvidence).toHaveLength(0);
+    expect(starter.published).toBe(false);
+    expect(starter.slug).toBe('priya-nair');
+
+    const resumeMock = buildExplicitMockResumeImport(
+      'Riya Sen - Senior Full-Stack Engineer in Pune. Built fintech apps with React, TypeScript, and Node.js. https://github.com/riyasen',
+    );
+    expect(resumeMock.isMock).toBe(true);
+    expect(resumeMock.skills.some((s) => s.name === 'React')).toBe(true);
+    expect(resumeMock.contactGithub).toContain('github.com/riyasen');
+  });
+
+  it('assesses GitHub repository ownership truthfully against the creator contact profile', () => {
+    const basePortfolio = makeTestPortfolio();
+    const ev = basePortfolio.githubEvidence[0];
+
+    const unlinked = computeGithubOwnershipAssessment(ev, '');
+    expect(unlinked.status).toBe('no_handle_provided');
+
+    const ownerMatch = computeGithubOwnershipAssessment(ev, 'https://github.com/octocat');
+    expect(ownerMatch.status).toBe('handle_matches_owner');
+
+    const outsideRepo = computeGithubOwnershipAssessment(ev, 'https://github.com/different-user');
+    expect(outsideRepo.status).toBe('unverified_ownership');
   });
 });
 
@@ -685,6 +723,146 @@ describe('Express server & Endpoint Security', () => {
       });
     }
   });
+
+  it('enforces auth on /api/ai/resume-import, serves /api/media safely, deduplicates analytics, and validates /api/public/inquiry', async () => {
+    const writtenPaths: string[] = [];
+    const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+    const app = await createApp({
+      enableVite: false,
+      analyticsRateLimitMax: 20,
+      inquiryRateLimitMax: 2,
+      publicPortfolioLoader: async (slug) => {
+        if (slug === 'live-creator') {
+          return {
+            portfolio: { ...makeTestPortfolio(), ownerId: 'owner-1', slug: 'live-creator', published: true },
+            isTailored: false,
+          };
+        }
+        return null;
+      },
+      publicEventWriter: async (docPath) => {
+        writtenPaths.push(docPath);
+        return true;
+      },
+      publicMediaLoader: async (ownerId, assetId) => {
+        if (ownerId === 'owner-1' && assetId === 'avatar-1') {
+          return { mimeType: 'image/png', buffer: pngBytes };
+        }
+        return null;
+      },
+    });
+
+    const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = server.address() as AddressInfo;
+    const localUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const resumeUnauth = await fetch(`${localUrl}/api/ai/resume-import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ resumeText: 'Long enough sample resume text for validation check 1234567890' }),
+      });
+      expect(resumeUnauth.status).toBe(401);
+
+      const mediaOk = await fetch(`${localUrl}/api/media/owner-1/avatar-1`);
+      expect(mediaOk.status).toBe(200);
+      expect(mediaOk.headers.get('content-type')).toContain('image/png');
+      expect(mediaOk.headers.get('x-content-type-options')).toBe('nosniff');
+
+      const mediaMissing = await fetch(`${localUrl}/api/media/owner-1/missing`);
+      expect(mediaMissing.status).toBe(404);
+
+      // First portfolio_view records cleanly; immediate second view deduplicates without adding write
+      const view1 = await fetch(`${localUrl}/api/public/analytics`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slug: 'live-creator', eventType: 'portfolio_view' }),
+      });
+      expect(view1.status).toBe(201);
+
+      const view2 = await fetch(`${localUrl}/api/public/analytics`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slug: 'live-creator', eventType: 'portfolio_view' }),
+      });
+      expect(view2.status).toBe(200);
+      expect((await view2.json()) as { deduplicated: boolean }).toMatchObject({ deduplicated: true });
+
+      // Honeypot bot submission is silently accepted without writing to Firestore
+      const writesBeforeBot = writtenPaths.length;
+      const botRes = await fetch(`${localUrl}/api/public/inquiry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          slug: 'live-creator',
+          senderName: 'Bot',
+          senderEmail: 'bot@example.com',
+          message: 'Buy crypto now',
+          website: 'http://spam.example.com',
+        }),
+      });
+      expect(botRes.status).toBe(201);
+      expect(writtenPaths.length).toBe(writesBeforeBot);
+
+      // Invalid email rejects 400
+      const badInquiry = await fetch(`${localUrl}/api/public/inquiry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          slug: 'live-creator',
+          senderName: 'Client',
+          senderEmail: 'not-an-email',
+          message: 'Looking to hire for a React sprint.',
+        }),
+      });
+      expect(badInquiry.status).toBe(400);
+
+      // Valid inquiries hit rate limit on 3rd try
+      const inq1 = await fetch(`${localUrl}/api/public/inquiry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          slug: 'live-creator',
+          senderName: 'Meera',
+          senderEmail: 'meera@client.co',
+          message: 'Interested in a 3-week design system sprint.',
+        }),
+      });
+      expect(inq1.status).toBe(201);
+      expect(writtenPaths.some((p) => p.includes('portfolios/owner-1/inquiries/'))).toBe(true);
+
+      const inq2 = await fetch(`${localUrl}/api/public/inquiry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          slug: 'live-creator',
+          senderName: 'Meera',
+          senderEmail: 'meera@client.co',
+          message: 'Follow-up details for our product sprint.',
+        }),
+      });
+      expect(inq2.status).toBe(201);
+
+      const inq3 = await fetch(`${localUrl}/api/public/inquiry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          slug: 'live-creator',
+          senderName: 'Meera',
+          senderEmail: 'meera@client.co',
+          message: 'Third inquiry should be rate-limited cleanly.',
+        }),
+      });
+      expect(inq3.status).toBe(429);
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
+  });
 });
 
 describe('Innovation 3 — Dynamic Portfolio Health Score (100-pt Rubric)', () => {
@@ -854,10 +1032,26 @@ describe('Innovation 5 — Client Engagement Analytics & Zero-Fake-Data Guarante
     expect(summary.totalInteractions).toBe(3);
     expect(summary.topProjects).toEqual([{ targetId: 'prj-1', title: 'ClearLedger', clicks: 1 }]);
     expect(summary.dailySeries[summary.dailySeries.length - 1].total).toBe(4);
+
+    // Date range & event type filters + CSV formula injection defense
+    const filtered = filterAnalyticsEvents(events, {
+      range: '7d',
+      eventType: 'project_click',
+      nowDate: new Date('2026-12-08T12:00:00Z'),
+    });
+    expect(filtered).toHaveLength(1);
+
+    const csv = formatAnalyticsEventsToCsv([
+      {
+        ...events[0],
+        targetLabel: '=CMD("calc")',
+      },
+    ]);
+    expect(csv).toContain(`"'=CMD(""calc"")"`);
   });
 });
 
-describe('Innovation 6 — Rate Limiter, Public Firestore REST Gate & Offline Chatbot Fallback', () => {
+describe('Innovation 6 — Rate Limiter, Public Snapshot REST Gate & Offline Chatbot Fallback', () => {
   it('enforces sliding window rate limiting and calculates retryAfterSeconds', () => {
     const limiter = new SlidingWindowRateLimiter({ windowMs: 10_000, maxRequests: 2 });
     const t0 = 100_000;
@@ -869,7 +1063,7 @@ describe('Innovation 6 — Rate Limiter, Public Firestore REST Gate & Offline Ch
     expect(limiter.check('1.2.3.4:demo', t0 + 11_000).allowed).toBe(true);
   });
 
-  it('loads published portfolios over public Firestore REST API and rejects unpublished/unapproved docs', async () => {
+  it('loads frozen /publishedPortfolios snapshots over REST API and rejects unapproved/unpublished snapshots', async () => {
     const cfg = {
       projectId: 'demo-proj',
       firestoreDatabaseId: '(default)',
@@ -880,27 +1074,14 @@ describe('Innovation 6 — Rate Limiter, Public Firestore REST Gate & Offline Ch
       config: cfg,
       fetchImpl: async (input) => {
         const url = String(input);
-        if (url.includes('/documents/slugs/tailored-unapproved')) {
+        if (url.includes('/documents/publishedPortfolios/tailored-unapproved')) {
           return new Response(
             JSON.stringify({
-              name: 'projects/demo-proj/databases/(default)/documents/slugs/tailored-unapproved',
+              name: 'projects/demo-proj/databases/(default)/documents/publishedPortfolios/tailored-unapproved',
               fields: {
-                slug: { stringValue: 'tailored-unapproved' },
                 ownerId: { stringValue: 'u-1' },
                 portfolioId: { stringValue: 'tailored-1' },
                 targetType: { stringValue: 'tailored' },
-                published: { booleanValue: true },
-              },
-            }),
-            { status: 200 },
-          );
-        }
-        if (url.includes('/documents/tailoredPortfolios/tailored-1?')) {
-          return new Response(
-            JSON.stringify({
-              name: 'projects/demo-proj/databases/(default)/documents/tailoredPortfolios/tailored-1',
-              fields: {
-                ownerId: { stringValue: 'u-1' },
                 slug: { stringValue: 'tailored-unapproved' },
                 published: { booleanValue: true },
                 approved: { booleanValue: false },
@@ -921,47 +1102,39 @@ describe('Innovation 6 — Rate Limiter, Public Firestore REST Gate & Offline Ch
       config: cfg,
       fetchImpl: async (input) => {
         const url = String(input);
-        if (url.includes('/documents/slugs/tailored-live')) {
+        if (url.includes('/documents/publishedPortfolios/tailored-live')) {
           return new Response(
             JSON.stringify({
-              name: 'projects/demo-proj/databases/(default)/documents/slugs/tailored-live',
+              name: 'projects/demo-proj/databases/(default)/documents/publishedPortfolios/tailored-live',
               fields: {
-                slug: { stringValue: 'tailored-live' },
                 ownerId: { stringValue: 'u-1' },
                 portfolioId: { stringValue: 'tailored-2' },
                 targetType: { stringValue: 'tailored' },
-                published: { booleanValue: true },
-              },
-            }),
-            { status: 200 },
-          );
-        }
-        if (url.includes('/documents/tailoredPortfolios/tailored-2?')) {
-          return new Response(
-            JSON.stringify({
-              name: 'projects/demo-proj/databases/(default)/documents/tailoredPortfolios/tailored-2',
-              fields: {
-                ownerId: { stringValue: 'u-1' },
                 slug: { stringValue: 'tailored-live' },
                 published: { booleanValue: true },
                 approved: { booleanValue: true },
                 opportunityTitle: { stringValue: 'Fintech Sprint' },
                 fullName: { stringValue: 'Ananya Verma' },
                 headline: { stringValue: 'Product Engineer' },
-                template: { stringValue: 'editorial' },
+                template: { stringValue: 'terminal' },
                 accent: { stringValue: 'cobalt' },
+                skills: { arrayValue: { values: [] } },
+                projects: { arrayValue: { values: [] } },
+                testimonials: { arrayValue: { values: [] } },
+                githubEvidence: { arrayValue: { values: [] } },
               },
             }),
             { status: 200 },
           );
         }
-        return new Response(JSON.stringify({ documents: [] }), { status: 200 });
+        return new Response(null, { status: 404 });
       },
     });
     expect(approvedResult).not.toBeNull();
     expect(approvedResult?.isTailored).toBe(true);
     expect(approvedResult?.opportunityTitle).toBe('Fintech Sprint');
     expect(approvedResult?.portfolio.profile.fullName).toBe('Ananya Verma');
+    expect(approvedResult?.portfolio.template).toBe('terminal');
   });
 
   it('builds grounded explicit offline mock replies referencing only published portfolio facts', () => {

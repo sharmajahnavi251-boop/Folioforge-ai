@@ -1,4 +1,4 @@
-export type PortfolioTemplate = 'editorial' | 'noir';
+export type PortfolioTemplate = 'editorial' | 'noir' | 'minimal' | 'terminal';
 export type PortfolioAccent = 'cobalt' | 'emerald' | 'amber' | 'crimson';
 export type SkillProficiency = 'Core' | 'Advanced' | 'Working';
 
@@ -124,7 +124,11 @@ export function isValidSlug(slug: string): boolean {
 export function sanitizeExternalUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  if (/^\/src\/assets\/images\/[A-Za-z0-9_.-]+$/.test(trimmed) && !trimmed.includes('..')) {
+  if (
+    (/^\/src\/assets\/images\/[A-Za-z0-9_.-]+$/.test(trimmed) ||
+      /^\/api\/media\/[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/.test(trimmed)) &&
+    !trimmed.includes('..')
+  ) {
     return trimmed.slice(0, 500);
   }
   if (trimmed.startsWith('/')) {
@@ -169,7 +173,10 @@ export function validatePortfolioPayload(
     };
   }
 
-  const template: PortfolioTemplate = input.template === 'noir' ? 'noir' : 'editorial';
+  const validTemplates: PortfolioTemplate[] = ['editorial', 'noir', 'minimal', 'terminal'];
+  const template: PortfolioTemplate = validTemplates.includes(input.template as PortfolioTemplate)
+    ? (input.template as PortfolioTemplate)
+    : 'editorial';
   const validAccents: PortfolioAccent[] = ['cobalt', 'emerald', 'amber', 'crimson'];
   const accent: PortfolioAccent = validAccents.includes(input.accent as PortfolioAccent)
     ? (input.accent as PortfolioAccent)

@@ -1,22 +1,24 @@
 import { useState, type FormEvent } from 'react';
-import { Loader2, MessageSquare, Send, Sparkles, X } from 'lucide-react';
+import { ArrowUpRight, Loader2, MessageSquare, Send, Sparkles, X } from 'lucide-react';
 import {
   AiServiceError,
   buildExplicitMockRepresentativeReply,
   sendRepresentativeChatMessage,
 } from '../lib/api';
-import type { PortfolioAccent, PortfolioData } from '../types/portfolio';
+import type { PortfolioAccent, PortfolioChatCitation, PortfolioData } from '../types/portfolio';
 
 interface PortfolioRepresentativeChatProps {
   portfolio: PortfolioData;
   isNoir?: boolean;
   accent?: PortfolioAccent;
+  onSelectProject?: (projectId: string) => void;
 }
 
 interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  citations?: PortfolioChatCitation[];
   isMock?: boolean;
 }
 
@@ -31,6 +33,7 @@ export function PortfolioRepresentativeChat({
   portfolio,
   isNoir = false,
   accent = 'cobalt',
+  onSelectProject,
 }: PortfolioRepresentativeChatProps) {
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState('');
@@ -96,6 +99,7 @@ export function PortfolioRepresentativeChat({
           id: `a-${Date.now()}`,
           role: 'assistant',
           text: res.reply,
+          citations: res.citations,
         },
       ]);
     } catch (err) {
@@ -132,6 +136,7 @@ export function PortfolioRepresentativeChat({
         id: `a-mock-${Date.now()}`,
         role: 'assistant',
         text: mock.reply,
+        citations: mock.citations,
         isMock: true,
       },
     ]);
@@ -141,7 +146,7 @@ export function PortfolioRepresentativeChat({
   const btnAccent = ACCENT_BTN[accent] || ACCENT_BTN.cobalt;
 
   return (
-    <div className="fixed bottom-5 right-5 z-40">
+    <div className="fixed bottom-5 right-5 z-40 no-print">
       {!open ? (
         <button
           type="button"
@@ -231,7 +236,9 @@ export function PortfolioRepresentativeChat({
               messages.map((msg) => (
                 <div
                   key={msg.id}
-                  className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                  className={`flex flex-col gap-1.5 ${
+                    msg.role === 'user' ? 'items-end' : 'items-start'
+                  }`}
                 >
                   <div
                     className={`max-w-[85%] rounded-xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-line ${
@@ -249,6 +256,27 @@ export function PortfolioRepresentativeChat({
                       </div>
                     )}
                   </div>
+
+                  {msg.role === 'assistant' && msg.citations && msg.citations.length > 0 && (
+                    <div className="max-w-[90%] flex flex-wrap gap-1.5">
+                      {msg.citations.map((cite) => (
+                        <button
+                          key={`${msg.id}-${cite.projectId}`}
+                          type="button"
+                          onClick={() => onSelectProject?.(cite.projectId)}
+                          title={cite.reason}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer ${
+                            isNoir
+                              ? 'border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200'
+                              : 'border-zinc-200 bg-white hover:bg-zinc-50 text-blue-700'
+                          }`}
+                        >
+                          <span className="truncate max-w-[180px]">{cite.projectTitle}</span>
+                          <ArrowUpRight className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ))
             )}

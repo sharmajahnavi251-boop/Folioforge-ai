@@ -12,6 +12,7 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  ShieldCheck,
   Star,
   Trash2,
   Users,
@@ -22,6 +23,7 @@ import {
   type GithubRepoApiPayload,
 } from '../lib/api';
 import {
+  computeGithubOwnershipAssessment,
   computePortfolioEvidenceOverview,
   sanitizeExternalUrl,
   type GitHubRepoEvidence,
@@ -567,49 +569,80 @@ export function EvidenceLab({
               )}
             </div>
 
-            {/* Visual Relationship Connector Spine */}
-            <div className="hidden md:flex md:col-span-2 flex-col items-center justify-center py-6">
+            {/* Visual Relationship Connector Spine: Skill -> Project -> GitHub Repo */}
+            <div className="hidden md:flex md:col-span-2 flex-col items-center justify-center py-4">
               {selectedRecord ? (
                 <div className="w-full flex flex-col items-center gap-2 text-center">
                   <svg
-                    viewBox="0 0 120 140"
-                    className="w-full h-32"
-                    aria-hidden="true"
+                    viewBox="0 0 140 160"
+                    className="w-full h-36"
+                    role="img"
+                    aria-label="Skill to project and GitHub repository connection diagram"
                   >
+                    {/* Left hub: Skill */}
+                    <circle cx="12" cy="80" r="5" fill="#2563EB" />
                     {selectedRecord.connectedProjects.length === 0 ? (
                       <line
-                        x1="8"
-                        y1="70"
-                        x2="112"
-                        y2="70"
+                        x1="17"
+                        y1="80"
+                        x2="128"
+                        y2="80"
                         stroke="#F59E0B"
                         strokeWidth="2"
                         strokeDasharray="4 4"
                       />
                     ) : (
-                      selectedRecord.connectedProjects.slice(0, 5).map((_, idx, arr) => {
+                      selectedRecord.connectedProjects.slice(0, 5).map((proj, idx, arr) => {
                         const targetY =
                           arr.length === 1
-                            ? 70
-                            : 20 + (idx * 100) / Math.max(1, arr.length - 1);
+                            ? 80
+                            : 24 + (idx * 112) / Math.max(1, arr.length - 1);
+                        const hasAnalyzedRepo = (portfolio.githubEvidence || []).some(
+                          (ev) =>
+                            ev.projectId === proj.id &&
+                            (ev.matchedSkillIds || []).includes(selectedRecord.skill.id),
+                        );
                         return (
-                          <path
-                            key={idx}
-                            d={`M 8 70 C 56 70, 64 ${targetY}, 112 ${targetY}`}
-                            fill="none"
-                            stroke={
-                              selectedRecord.tier === 'repo_checked' ? '#059669' : '#2563EB'
-                            }
-                            strokeWidth="2"
-                          />
+                          <g key={proj.id}>
+                            <path
+                              d={`M 17 80 C 52 80, 62 ${targetY}, 94 ${targetY}`}
+                              fill="none"
+                              stroke={hasAnalyzedRepo ? '#059669' : '#2563EB'}
+                              strokeWidth="2"
+                            />
+                            <circle
+                              cx="94"
+                              cy={targetY}
+                              r="4"
+                              fill={hasAnalyzedRepo ? '#059669' : '#2563EB'}
+                            />
+                            {hasAnalyzedRepo && (
+                              <>
+                                <line
+                                  x1="98"
+                                  y1={targetY}
+                                  x2="126"
+                                  y2={targetY}
+                                  stroke="#059669"
+                                  strokeWidth="2"
+                                />
+                                <rect
+                                  x="126"
+                                  y={targetY - 4}
+                                  width="8"
+                                  height="8"
+                                  rx="2"
+                                  fill="#059669"
+                                />
+                              </>
+                            )}
+                          </g>
                         );
                       })
                     )}
-                    <circle cx="8" cy="70" r="4.5" fill="#2563EB" />
                   </svg>
                   <span className="text-[11px] font-medium text-zinc-500 font-mono-tabular">
-                    {selectedRecord.connectedProjects.length} link
-                    {selectedRecord.connectedProjects.length === 1 ? '' : 's'}
+                    {selectedRecord.connectedProjects.length} project · {selectedRecord.matchedRepos.length} repo
                   </span>
                 </div>
               ) : null}
@@ -950,11 +983,25 @@ export function EvidenceLab({
                 (lang) => !existingSkillNames.has(lang.name.toLowerCase()),
               );
 
+              const ownership = computeGithubOwnershipAssessment(ev, portfolio.contact.github);
+              const ownershipTone =
+                ownership.status === 'handle_matches_owner'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : ownership.status === 'listed_contributor'
+                    ? 'border-blue-200 bg-blue-50 text-blue-900'
+                    : 'border-amber-200 bg-amber-50 text-amber-900';
+
               return (
                 <article
                   key={ev.id}
                   className="rounded-xl border border-zinc-200 bg-zinc-50/40 p-4 sm:p-5 space-y-4"
                 >
+                  {/* Honest Ownership & Contribution Verification Banner */}
+                  <div className={`rounded-lg border px-3 py-2 text-[11px] flex items-start gap-2 ${ownershipTone}`}>
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span>{ownership.summary}</span>
+                  </div>
+
                   {/* Card Header */}
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="space-y-1 min-w-0">

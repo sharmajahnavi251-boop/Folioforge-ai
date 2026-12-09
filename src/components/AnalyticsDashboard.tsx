@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   BarChart3,
+  Download,
   ExternalLink,
   Eye,
   FolderKanban,
@@ -12,7 +13,11 @@ import {
 import { fetchOwnerAnalyticsEvents } from '../lib/portfolioService';
 import {
   computeAnalyticsSummary,
+  filterAnalyticsEvents,
+  formatAnalyticsEventsToCsv,
+  type AnalyticsDateRange,
   type AnalyticsEventRecord,
+  type AnalyticsEventType,
   type PortfolioData,
   type PublicUser,
 } from '../types/portfolio';
@@ -40,6 +45,8 @@ export function AnalyticsDashboard({
   const [events, setEvents] = useState<AnalyticsEventRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [dateRange, setDateRange] = useState<AnalyticsDateRange>('14d');
+  const [eventTypeFilter, setEventTypeFilter] = useState<AnalyticsEventType | 'all'>('all');
 
   const loadAnalytics = useCallback(async () => {
     if (!user) {
@@ -62,8 +69,24 @@ export function AnalyticsDashboard({
     void loadAnalytics();
   }, [loadAnalytics]);
 
-  const summary = computeAnalyticsSummary(events, 14);
+  const filteredEvents = filterAnalyticsEvents(events, {
+    range: dateRange,
+    eventType: eventTypeFilter,
+  });
+  const chartDays = dateRange === '7d' ? 7 : dateRange === '30d' ? 30 : 14;
+  const summary = computeAnalyticsSummary(filteredEvents, chartDays);
   const maxDailyTotal = Math.max(1, ...summary.dailySeries.map((d) => d.total));
+
+  const handleExportCsv = () => {
+    const csv = formatAnalyticsEventsToCsv(filteredEvents);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${portfolio.slug || 'portfolio'}-analytics-${dateRange}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   if (!user) {
     return (
@@ -110,19 +133,76 @@ export function AnalyticsDashboard({
             previews and signed-in owner visits).
           </p>
         </div>
-        <button
-          type="button"
-          onClick={loadAnalytics}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-50 text-xs font-medium text-zinc-800 cursor-pointer disabled:opacity-60"
-        >
-          {loading ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-          ) : (
-            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-          )}
-          <span>Refresh</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={filteredEvents.length === 0}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-50 text-xs font-medium text-zinc-800 cursor-pointer disabled:opacity-50"
+          >
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Export CSV</span>
+          </button>
+          <button
+            type="button"
+            onClick={loadAnalytics}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-50 text-xs font-medium text-zinc-800 cursor-pointer disabled:opacity-60"
+          >
+            {loading ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+            <span>Refresh</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Filters Row */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-zinc-50/70 px-3.5 py-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-medium text-zinc-500 mr-1">Range:</span>
+          {(
+            [
+              { id: '7d', label: '7 days' },
+              { id: '14d', label: '14 days' },
+              { id: '30d', label: '30 days' },
+              { id: 'all', label: 'All time' },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setDateRange(opt.id)}
+              className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                dateRange === opt.id
+                  ? 'bg-white text-zinc-900 shadow-xs border border-zinc-200'
+                  : 'text-zinc-600 hover:text-zinc-900'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <label htmlFor="analytics-event-filter" className="text-[11px] font-medium text-zinc-500">
+            Event:
+          </label>
+          <select
+            id="analytics-event-filter"
+            value={eventTypeFilter}
+            onChange={(e) => setEventTypeFilter(e.target.value as AnalyticsEventType | 'all')}
+            className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-xs text-zinc-800 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+          >
+            <option value="all">All events</option>
+            <option value="portfolio_view">Portfolio Views</option>
+            <option value="project_click">Project Clicks</option>
+            <option value="github_click">GitHub Clicks</option>
+            <option value="contact_click">Contact Clicks</option>
+          </select>
+        </div>
       </div>
 
       {!portfolio.published && (
@@ -191,12 +271,12 @@ export function AnalyticsDashboard({
         </div>
       </div>
 
-      {/* Daily Engagement Chart (14-day UTC window) */}
+      {/* Daily Engagement Chart (dynamic UTC window) */}
       <div className="rounded-xl border border-zinc-200 bg-white p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-zinc-900">
-              14-Day Engagement Activity
+              {chartDays}-Day Engagement Activity
             </h3>
             <p className="text-xs text-zinc-500">
               Real daily totals recorded across primary and published tailored portfolio links.

@@ -1,25 +1,33 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ChangeEvent } from 'react';
 import {
   Activity,
   AlertCircle,
+  Archive,
   ArrowLeft,
   BarChart3,
   Check,
+  CheckCircle2,
+  Circle,
   Copy,
   Download,
   ExternalLink,
   Eye,
+  FileUp,
   FolderKanban,
   GitBranch,
   Globe,
+  Inbox,
+  LayoutDashboard,
   Loader2,
   LogOut,
   Mail,
   Plus,
+  RefreshCw,
   Save,
   Sparkles,
   Target,
   Trash2,
+  Upload,
   User,
   Wrench,
 } from 'lucide-react';
@@ -28,10 +36,15 @@ import {
   buildExplicitMockAiSuggestion,
   enhanceWithAi,
 } from '../lib/api';
+import { compressAndUploadPortfolioImage } from '../lib/mediaUpload';
 import {
   checkSlugAvailability,
+  deleteInquiry,
+  fetchOwnerInquiries,
+  publishUpdatedSnapshotTransaction,
   savePortfolioWithTransaction,
   setPortfolioPublishedTransaction,
+  updateInquiryStatus,
 } from '../lib/portfolioService';
 import {
   PRESET_AVATARS,
@@ -45,6 +58,9 @@ import {
   removeProjectWithCascade,
   removeSkillWithCascade,
   sanitizeExternalUrl,
+  type ClientInquiryRecord,
+  type ClientInquiryStatus,
+  type ParsedResumeImport,
   type PortfolioAccent,
   type PortfolioData,
   type PortfolioProject,
@@ -59,9 +75,12 @@ import { EvidenceLab } from './EvidenceLab';
 import { HealthScorePanel } from './HealthScorePanel';
 import { OpportunityLab } from './OpportunityLab';
 import { PortfolioRenderer } from './PortfolioRenderer';
+import { QrCodeCard } from './QrCodeCard';
+import { ResumeImportModal } from './ResumeImportModal';
 import { SafeImage } from './SafeImage';
 
 type StudioSection =
+  | 'dashboard'
   | 'profile'
   | 'skills'
   | 'projects'
@@ -69,6 +88,7 @@ type StudioSection =
   | 'health'
   | 'opportunity'
   | 'analytics'
+  | 'inquiries'
   | 'contact'
   | 'publish';
 type ViewMode = 'split' | 'editor' | 'preview';
@@ -78,6 +98,7 @@ interface StudioWorkspaceProps {
   portfolio: PortfolioData;
   onChangePortfolio: (next: PortfolioData) => void;
   onPortfolioSaved: (saved: PortfolioData) => void;
+  onPublishUpdatedSnapshot?: () => Promise<PortfolioData>;
   onRequireAuth: (message: string, pendingAction?: 'save' | 'publish') => void;
   onSignOut: () => void;
   onNavigate: (path: string) => void;
@@ -88,16 +109,27 @@ export function StudioWorkspace({
   portfolio,
   onChangePortfolio,
   onPortfolioSaved,
+  onPublishUpdatedSnapshot,
   onRequireAuth,
   onSignOut,
   onNavigate,
 }: StudioWorkspaceProps) {
-  const [section, setSection] = useState<StudioSection>('profile');
+  const [section, setSection] = useState<StudioSection>('dashboard');
   const [viewMode, setViewMode] = useState<ViewMode>('split');
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [publishingSnapshot, setPublishingSnapshot] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [resumeModalOpen, setResumeModalOpen] = useState(false);
+  const [uploadingTarget, setUploadingTarget] = useState<'avatar' | 'cover' | 'evidence' | null>(null);
+  const [highlightedField, setHighlightedField] = useState<string | null>(null);
+  const [showSampleConfirm, setShowSampleConfirm] = useState(false);
+
+  // Client Inquiry Inbox state
+  const [inquiries, setInquiries] = useState<ClientInquiryRecord[]>([]);
+  const [loadingInquiries, setLoadingInquiries] = useState(false);
+  const [inquiryFilter, setInquiryFilter] = useState<'all' | ClientInquiryStatus>('all');
 
   // Slug checker state
   const [slugStatus, setSlugStatus] = useState<{
@@ -187,6 +219,26 @@ export function StudioWorkspace({
     };
   }, [portfolio.slug, user?.id]);
 
+  const loadOwnerInquiries = async (uid: string) => {
+    setLoadingInquiries(true);
+    try {
+      const items = await fetchOwnerInquiries(uid, 100);
+      setInquiries(items);
+    } catch {
+      // Avoid noisy background toast on initial load; Inbox tab displays refresh control
+    } finally {
+      setLoadingInquiries(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!user?.id) {
+      setInquiries([]);
+      return;
+    }
+    loadOwnerInquiries(user.id);
+  }, [user?.id]);
+
   const updateField = (updater: (prev: PortfolioData) => PortfolioData) => {
     setDirty(true);
     setStatusMessage(null);
@@ -268,6 +320,39 @@ export function StudioWorkspace({
       });
     } finally {
       setPublishing(false);
+    }
+  };
+
+  const handlePublishUpdatedSnapshot = async () => {
+    if (!user) {
+      onRequireAuth('Sign in with Google to push updates to your live portfolio.', 'publish');
+      return;
+    }
+    setPublishingSnapshot(true);
+    setStatusMessage(null);
+    try {
+      const saved = dirty
+        ? await savePortfolioWithTransaction(user.id, normalizePortfolioRelationships(portfolio))
+        : portfolio;
+      if (dirty) {
+        onPortfolioSaved(saved);
+        setDirty(false);
+      }
+      const updated = onPublishUpdatedSnapshot
+        ? await onPublishUpdatedSnapshot()
+        : await publishUpdatedSnapshotTransaction(user.id, saved.slug);
+      onPortfolioSaved(updated);
+      setStatusMessage({
+        type: 'success',
+        text: `Live snapshot updated at /p/${updated.slug}.`,
+      });
+    } catch (err) {
+      setStatusMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to update live snapshot.',
+      });
+    } finally {
+      setPublishingSnapshot(false);
     }
   };
 
@@ -463,8 +548,241 @@ export function StudioWorkspace({
     }));
     setStatusMessage({
       type: 'success',
-      text: 'Loaded sample portfolio structure into your draft. Click Save Draft to persist.',
+      text: 'Loaded example showcase (sample only) into your draft. Click Save Draft to keep.',
     });
+    setShowSampleConfirm(false);
+  };
+
+  const requestLoadSampleTemplate = () => {
+    const hasCustomData =
+      portfolio.projects.length > 0 ||
+      portfolio.skills.length > 0 ||
+      portfolio.profile.bio.trim().length > 0;
+    if (hasCustomData) {
+      setShowSampleConfirm(true);
+      setSection('dashboard');
+      return;
+    }
+    handleLoadSampleTemplate();
+  };
+
+  const handleUploadImage = async (
+    target: 'avatar' | 'cover' | 'evidence',
+    e: ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!user) {
+      onRequireAuth('Sign in with Google to upload portfolio images directly.');
+      return;
+    }
+
+    setUploadingTarget(target);
+    setStatusMessage(null);
+    try {
+      const uploaded = await compressAndUploadPortfolioImage(file, {
+        maxDimension: target === 'avatar' ? 600 : 1200,
+        quality: 0.82,
+        isPublic: true,
+      });
+
+      if (target === 'avatar') {
+        updateField((prev) => ({
+          ...prev,
+          profile: { ...prev.profile, avatarUrl: uploaded.url },
+        }));
+      } else if (target === 'cover' && activeProject) {
+        updateField((prev) => ({
+          ...prev,
+          projects: prev.projects.map((p) =>
+            p.id === activeProject.id ? { ...p, coverImage: uploaded.url } : p,
+          ),
+        }));
+      } else if (target === 'evidence' && activeProject) {
+        updateField((prev) => ({
+          ...prev,
+          projects: prev.projects.map((p) =>
+            p.id === activeProject.id
+              ? {
+                  ...p,
+                  evidenceImages: Array.from(
+                    new Set([...(p.evidenceImages || []), uploaded.url]),
+                  ).slice(0, 4),
+                }
+              : p,
+          ),
+        }));
+      }
+      setStatusMessage({
+        type: 'success',
+        text: `Image compressed (${Math.round(uploaded.sizeBytes / 1024)} KB) and uploaded to your portfolio.`,
+      });
+    } catch (err) {
+      setStatusMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to upload image.',
+      });
+    } finally {
+      setUploadingTarget(null);
+    }
+  };
+
+  const handleApplyResumeImport = (selection: {
+    parsed: ParsedResumeImport;
+    applyProfile: boolean;
+    applyContact: boolean;
+    selectedSkillIndices: number[];
+    selectedProjectIndices: number[];
+  }) => {
+    const { parsed, applyProfile, applyContact, selectedSkillIndices, selectedProjectIndices } =
+      selection;
+
+    const existingSkillMap = new Map(
+      portfolio.skills.map((s) => [s.name.toLowerCase().trim(), s.id]),
+    );
+    const addedSkills: PortfolioSkill[] = [];
+    selectedSkillIndices.forEach((idx, offset) => {
+      const item = parsed.skills[idx];
+      if (!item?.name.trim()) return;
+      const key = item.name.toLowerCase().trim();
+      if (existingSkillMap.has(key)) return;
+      const nextId = `sk-imp-${Date.now()}-${offset}`;
+      existingSkillMap.set(key, nextId);
+      addedSkills.push({
+        id: nextId,
+        name: item.name.trim(),
+        category: item.category || 'Engineering',
+        proficiency: item.proficiency || 'Core',
+        years: item.years || '',
+      });
+    });
+
+    const combinedSkills = [...portfolio.skills, ...addedSkills];
+    const addedProjects: PortfolioProject[] = [];
+    selectedProjectIndices.forEach((idx, offset) => {
+      const item = parsed.projects[idx];
+      if (!item?.title.trim()) return;
+      const techs = (item.technologies || []).slice(0, 12);
+      const matchedSkillIds = combinedSkills
+        .filter((sk) => {
+          const skLow = sk.name.toLowerCase();
+          return techs.some((t) => {
+            const tLow = t.toLowerCase();
+            return skLow.includes(tLow) || tLow.includes(skLow);
+          });
+        })
+        .map((sk) => sk.id);
+
+      addedProjects.push({
+        id: `prj-imp-${Date.now()}-${offset}`,
+        title: item.title.trim(),
+        role: item.role.trim() || 'Developer',
+        year: item.year.trim() || String(new Date().getFullYear()),
+        category: item.category.trim() || 'Web Application',
+        summary: item.summary.trim(),
+        outcome: item.outcome.trim(),
+        technologies: techs,
+        skillIds: matchedSkillIds,
+        liveUrl: sanitizeExternalUrl(item.liveUrl || ''),
+        repoUrl: sanitizeExternalUrl(item.repoUrl || ''),
+        coverImage: '',
+        evidenceImages: [],
+        featured: portfolio.projects.length === 0 && offset === 0,
+      });
+    });
+
+    updateField((prev) => ({
+      ...prev,
+      profile: applyProfile
+        ? {
+            ...prev.profile,
+            fullName: parsed.fullName.trim() || prev.profile.fullName,
+            headline: parsed.headline.trim() || prev.profile.headline,
+            tagline: parsed.tagline.trim() || prev.profile.tagline,
+            bio: parsed.bio.trim() || prev.profile.bio,
+            location: parsed.location.trim() || prev.profile.location,
+            experienceYears: parsed.experienceYears.trim() || prev.profile.experienceYears,
+            educationOrFocus: parsed.educationOrFocus.trim() || prev.profile.educationOrFocus,
+          }
+        : prev.profile,
+      contact: applyContact
+        ? {
+            ...prev.contact,
+            email: parsed.contactEmail.trim() || prev.contact.email,
+            github: sanitizeExternalUrl(parsed.contactGithub) || prev.contact.github,
+            linkedin: sanitizeExternalUrl(parsed.contactLinkedin) || prev.contact.linkedin,
+            website: sanitizeExternalUrl(parsed.contactWebsite) || prev.contact.website,
+          }
+        : prev.contact,
+      skills: [...prev.skills, ...addedSkills],
+      projects: [...prev.projects, ...addedProjects],
+    }));
+
+    if (addedProjects[0]) {
+      setSelectedProjectId(addedProjects[0].id);
+    }
+
+    setStatusMessage({
+      type: 'success',
+      text: `Merged ${addedSkills.length} skill(s) and ${addedProjects.length} project(s) from resume into your draft. Click Save Draft to persist.`,
+    });
+  };
+
+  const handleHealthNavigate = (target: {
+    sectionTarget: 'profile' | 'skills' | 'projects' | 'evidence' | 'contact';
+    fieldHint?: string;
+    projectId?: string;
+  }) => {
+    setSection(target.sectionTarget);
+    if (target.projectId) {
+      setSelectedProjectId(target.projectId);
+    }
+    if (viewMode === 'preview') {
+      setViewMode('split');
+    }
+    if (target.fieldHint) {
+      const hint = target.fieldHint;
+      setHighlightedField(hint);
+      window.setTimeout(() => {
+        const el = document.querySelector<HTMLElement>(`[data-health-field="${hint}"]`);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          el.focus();
+        }
+      }, 90);
+      window.setTimeout(() => {
+        setHighlightedField((cur) => (cur === hint ? null : cur));
+      }, 2800);
+    }
+  };
+
+  const handleUpdateInquiryStatus = async (inquiryId: string, status: ClientInquiryStatus) => {
+    if (!user) return;
+    try {
+      await updateInquiryStatus(user.id, inquiryId, status);
+      setInquiries((prev) =>
+        prev.map((item) => (item.id === inquiryId ? { ...item, status } : item)),
+      );
+    } catch (err) {
+      setStatusMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to update inquiry status.',
+      });
+    }
+  };
+
+  const handleDeleteInquiry = async (inquiryId: string) => {
+    if (!user) return;
+    try {
+      await deleteInquiry(user.id, inquiryId);
+      setInquiries((prev) => prev.filter((item) => item.id !== inquiryId));
+    } catch (err) {
+      setStatusMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to delete inquiry.',
+      });
+    }
   };
 
   const handleExportJson = () => {
@@ -495,8 +813,13 @@ export function StudioWorkspace({
 
   const evidenceOverview = computePortfolioEvidenceOverview(portfolio);
   const healthReport = computePortfolioHealthScore(portfolio);
+  const unreadInquiriesCount = inquiries.filter((inq) => inq.status === 'new').length;
+  const hasSnapshotPending = Boolean(
+    user && portfolio.published && (portfolio.hasUnpublishedChanges || dirty),
+  );
 
   const navItems: Array<{ id: StudioSection; label: string; icon: typeof User }> = [
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'profile', label: 'Profile & Theme', icon: User },
     { id: 'skills', label: 'Skills & Stack', icon: Wrench },
     { id: 'projects', label: 'Projects', icon: FolderKanban },
@@ -504,6 +827,11 @@ export function StudioWorkspace({
     { id: 'health', label: `Health (${healthReport.totalScore}/100)`, icon: Activity },
     { id: 'opportunity', label: 'Opportunity Lab', icon: Target },
     { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+    {
+      id: 'inquiries',
+      label: unreadInquiriesCount > 0 ? `Inbox (${unreadInquiriesCount})` : 'Client Inbox',
+      icon: Inbox,
+    },
     { id: 'contact', label: 'Contact & Socials', icon: Mail },
     { id: 'publish', label: 'Publish & URL', icon: Globe },
   ];
@@ -635,7 +963,7 @@ export function StudioWorkspace({
             <button
               type="button"
               onClick={() => handleTogglePublish(!portfolio.published)}
-              disabled={publishing}
+              disabled={publishing || publishingSnapshot}
               className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60 ${
                 portfolio.published
                   ? 'bg-zinc-900 hover:bg-zinc-800 text-white'
@@ -648,6 +976,30 @@ export function StudioWorkspace({
           </div>
         </div>
       </div>
+
+      {hasSnapshotPending && (
+        <div className="px-4 sm:px-6 py-2.5 bg-amber-50 border-b border-amber-200 text-xs text-amber-950">
+          <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" aria-hidden="true" />
+              <span>
+                <strong>Unpublished Draft Changes:</strong> Visitors at{' '}
+                <span className="font-mono-tabular">/p/{portfolio.slug}</span> still see your previous
+                published snapshot until you publish updates.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handlePublishUpdatedSnapshot}
+              disabled={publishingSnapshot || publishing || saving}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-900 hover:bg-amber-950 text-white font-medium cursor-pointer disabled:opacity-50"
+            >
+              {publishingSnapshot && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+              <span>Publish Updated Snapshot</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {statusMessage && (
         <div
@@ -681,7 +1033,10 @@ export function StudioWorkspace({
             } bg-white flex flex-col md:flex-row`}
           >
             {/* Left Section Rail */}
-            <aside className="md:w-52 shrink-0 border-b md:border-b-0 md:border-r border-zinc-200 p-3 flex md:flex-col gap-1 overflow-x-auto">
+            <aside
+              aria-label="Portfolio Studio Sections"
+              className="md:w-52 shrink-0 border-b md:border-b-0 md:border-r border-zinc-200 p-3 flex md:flex-col gap-1 overflow-x-auto"
+            >
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const active = section === item.id;
@@ -774,10 +1129,232 @@ export function StudioWorkspace({
                 </div>
               )}
 
+              {/* Section 0: Dashboard & Onboarding Checklist */}
+              {section === 'dashboard' && (
+                <div className="space-y-6">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div>
+                      <h2 className="font-display text-xl font-semibold text-zinc-900">
+                        Studio Overview
+                      </h2>
+                      <p className="text-xs text-zinc-500 mt-1">
+                        Track portfolio readiness, evidence coverage, publishing status, and client inquiries from one workspace.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setResumeModalOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-medium text-blue-700 cursor-pointer"
+                      >
+                        <FileUp className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Import from Resume</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={requestLoadSampleTemplate}
+                        className="px-3 py-1.5 rounded-lg border border-zinc-200 hover:border-zinc-300 text-xs font-medium text-zinc-700 cursor-pointer"
+                      >
+                        Preview Sample Showcase
+                      </button>
+                    </div>
+                  </div>
+
+                  {showSampleConfirm && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
+                      <span>
+                        <strong>Sample Only:</strong> Replace your current draft with Ananya Verma’s example showcase? (Unpublished until you save & publish.)
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowSampleConfirm(false)}
+                          className="px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-amber-900 font-medium cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleLoadSampleTemplate}
+                          className="px-3 py-1.5 rounded-lg bg-amber-900 hover:bg-amber-950 text-white font-medium cursor-pointer"
+                        >
+                          Confirm Sample Load
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Summary Metrics Grid */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setSection('health')}
+                      className="rounded-xl border border-zinc-200 bg-white p-3.5 text-left hover:border-zinc-300 transition-colors cursor-pointer"
+                    >
+                      <span className="text-[11px] font-medium text-zinc-500 block">Portfolio Health</span>
+                      <span className="font-display text-2xl font-semibold text-zinc-900 tabular-nums mt-1 block">
+                        {healthReport.totalScore}
+                        <span className="text-xs font-normal text-zinc-500">/100</span>
+                      </span>
+                      <span className="text-[11px] text-blue-700 font-medium mt-0.5 block">
+                        {healthReport.gradeLabel}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setSection('evidence')}
+                      className="rounded-xl border border-zinc-200 bg-white p-3.5 text-left hover:border-zinc-300 transition-colors cursor-pointer"
+                    >
+                      <span className="text-[11px] font-medium text-zinc-500 block">Evidence Coverage</span>
+                      <span className="font-display text-2xl font-semibold text-zinc-900 tabular-nums mt-1 block">
+                        {evidenceOverview.coveragePercent}%
+                      </span>
+                      <span className="text-[11px] text-zinc-600 mt-0.5 block">
+                        {evidenceOverview.coveredCount}/{evidenceOverview.totalSkills} skills backed
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setSection('publish')}
+                      className="rounded-xl border border-zinc-200 bg-white p-3.5 text-left hover:border-zinc-300 transition-colors cursor-pointer"
+                    >
+                      <span className="text-[11px] font-medium text-zinc-500 block">Publishing Status</span>
+                      <span className="font-display text-lg font-semibold text-zinc-900 mt-1.5 block">
+                        {portfolio.published
+                          ? portfolio.hasUnpublishedChanges || dirty
+                            ? 'Snapshot Stale'
+                            : 'Published Live'
+                          : 'Private Draft'}
+                      </span>
+                      <span className="text-[11px] text-zinc-600 font-mono-tabular truncate block mt-0.5">
+                        /p/{portfolio.slug}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setSection('inquiries')}
+                      className="rounded-xl border border-zinc-200 bg-white p-3.5 text-left hover:border-zinc-300 transition-colors cursor-pointer"
+                    >
+                      <span className="text-[11px] font-medium text-zinc-500 block">Client Inbox</span>
+                      <span className="font-display text-2xl font-semibold text-zinc-900 tabular-nums mt-1 block">
+                        {unreadInquiriesCount}
+                        <span className="text-xs font-normal text-zinc-500 ml-1">new</span>
+                      </span>
+                      <span className="text-[11px] text-zinc-600 mt-0.5 block">
+                        {inquiries.length} total inquiries
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Step-by-Step Onboarding Checklist */}
+                  {(() => {
+                    const step1Done =
+                      Boolean(portfolio.profile.headline.trim()) &&
+                      portfolio.profile.bio.trim().length >= 40;
+                    const step2Done =
+                      portfolio.skills.length > 0 && portfolio.projects.length > 0;
+                    const step3Done = (portfolio.githubEvidence || []).length > 0;
+                    const step4Done = Boolean(
+                      portfolio.published && !portfolio.hasUnpublishedChanges && !dirty,
+                    );
+                    const steps = [
+                      {
+                        done: step1Done,
+                        title: '1. Complete your Profile headline & bio',
+                        detail: 'Or import directly from your resume in one click.',
+                        target: 'profile' as StudioSection,
+                        cta: 'Edit Profile',
+                      },
+                      {
+                        done: step2Done,
+                        title: '2. Add core skills & at least one project case study',
+                        detail: 'Connect projects to skills so visitors see verifiable proof.',
+                        target: 'projects' as StudioSection,
+                        cta: 'Add Project',
+                      },
+                      {
+                        done: step3Done,
+                        title: '3. Analyze a GitHub repository in Evidence Lab',
+                        detail: 'Pull real repository stats, languages, and commit attribution.',
+                        target: 'evidence' as StudioSection,
+                        cta: 'Open Evidence Lab',
+                      },
+                      {
+                        done: step4Done,
+                        title: '4. Publish your live snapshot URL',
+                        detail: 'Claims your unique /p/handle atomically while drafts stay private.',
+                        target: 'publish' as StudioSection,
+                        cta: portfolio.published ? 'View Publish' : 'Publish URL',
+                      },
+                    ];
+                    const doneCount = steps.filter((s) => s.done).length;
+                    return (
+                      <div className="rounded-xl border border-zinc-200 bg-white p-5 space-y-4">
+                        <div className="flex items-center justify-between gap-3">
+                          <div>
+                            <h3 className="text-sm font-semibold text-zinc-900">
+                              Launch Checklist
+                            </h3>
+                            <p className="text-xs text-zinc-500 mt-0.5">
+                              {doneCount} of 4 steps completed for a recruiter-ready live portfolio.
+                            </p>
+                          </div>
+                          <span className="text-xs font-mono-tabular font-semibold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-md">
+                            {doneCount}/4 Complete
+                          </span>
+                        </div>
+                        <ul className="divide-y divide-zinc-100">
+                          {steps.map((step) => (
+                            <li
+                              key={step.title}
+                              className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-4"
+                            >
+                              <div className="flex items-start gap-3 min-w-0">
+                                {step.done ? (
+                                  <CheckCircle2
+                                    className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5"
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <Circle
+                                    className="w-4 h-4 text-zinc-300 shrink-0 mt-0.5"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <div className="min-w-0">
+                                  <p
+                                    className={`text-xs font-semibold ${
+                                      step.done ? 'text-zinc-500 line-through' : 'text-zinc-900'
+                                    }`}
+                                  >
+                                    {step.title}
+                                  </p>
+                                  <p className="text-[11px] text-zinc-500 mt-0.5">{step.detail}</p>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setSection(step.target)}
+                                className="px-3 py-1.5 rounded-lg border border-zinc-200 hover:border-zinc-300 bg-zinc-50 hover:bg-zinc-100 text-xs font-medium text-zinc-800 whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                {step.cta}
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+
               {/* Section 1: Profile & Theme */}
               {section === 'profile' && (
                 <div className="space-y-6">
-                  <div className="flex items-start justify-between gap-4">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
                     <div>
                       <h2 className="font-display text-xl font-semibold text-zinc-900">
                         Profile & Appearance
@@ -786,13 +1363,23 @@ export function StudioWorkspace({
                         Introduce yourself clearly and pick a visual style for your public portfolio.
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleLoadSampleTemplate}
-                      className="px-3 py-1.5 rounded-lg border border-zinc-200 hover:border-zinc-300 text-xs font-medium text-zinc-700 whitespace-nowrap cursor-pointer"
-                    >
-                      Load Sample Content
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setResumeModalOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-medium text-blue-700 whitespace-nowrap cursor-pointer"
+                      >
+                        <FileUp className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Import from Resume</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={requestLoadSampleTemplate}
+                        className="px-3 py-1.5 rounded-lg border border-zinc-200 hover:border-zinc-300 text-xs font-medium text-zinc-700 whitespace-nowrap cursor-pointer"
+                      >
+                        Load Example (Sample Only)
+                      </button>
+                    </div>
                   </div>
 
                   {/* Theme & Accent */}
@@ -802,18 +1389,25 @@ export function StudioWorkspace({
                         Layout Theme
                       </span>
                       <div className="grid grid-cols-2 gap-1 p-1 bg-zinc-100 rounded-lg">
-                        {(['editorial', 'noir'] as PortfolioTemplate[]).map((tpl) => (
+                        {(
+                          [
+                            { id: 'editorial', label: 'Editorial Paper' },
+                            { id: 'noir', label: 'Studio Noir' },
+                            { id: 'minimal', label: 'Minimal Swiss' },
+                            { id: 'terminal', label: 'Terminal Mono' },
+                          ] as Array<{ id: PortfolioTemplate; label: string }>
+                        ).map((tpl) => (
                           <button
-                            key={tpl}
+                            key={tpl.id}
                             type="button"
-                            onClick={() => updateField((prev) => ({ ...prev, template: tpl }))}
+                            onClick={() => updateField((prev) => ({ ...prev, template: tpl.id }))}
                             className={`py-1.5 px-2.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                              portfolio.template === tpl
+                              portfolio.template === tpl.id
                                 ? 'bg-white text-zinc-900 shadow-xs'
                                 : 'text-zinc-600 hover:text-zinc-900'
                             }`}
                           >
-                            {tpl === 'editorial' ? 'Editorial Paper' : 'Studio Noir'}
+                            {tpl.label}
                           </button>
                         ))}
                       </div>
@@ -870,6 +1464,7 @@ export function StudioWorkspace({
                       </label>
                       <input
                         id="prof-headline"
+                        data-health-field="profile-headline"
                         type="text"
                         maxLength={120}
                         value={portfolio.profile.headline}
@@ -880,7 +1475,11 @@ export function StudioWorkspace({
                           }))
                         }
                         placeholder="e.g., Full-Stack Developer & UI Designer"
-                        className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                        className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                          highlightedField === 'profile-headline'
+                            ? 'ring-2 ring-blue-600/35 border-blue-600 bg-blue-50/20'
+                            : 'border-zinc-300'
+                        }`}
                       />
                     </div>
                   </div>
@@ -911,6 +1510,7 @@ export function StudioWorkspace({
                     </div>
                     <textarea
                       id="prof-tagline"
+                      data-health-field="profile-tagline"
                       rows={2}
                       maxLength={240}
                       value={portfolio.profile.tagline}
@@ -920,7 +1520,11 @@ export function StudioWorkspace({
                           profile: { ...prev.profile, tagline: e.target.value },
                         }))
                       }
-                      className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                      className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                        highlightedField === 'profile-tagline'
+                          ? 'ring-2 ring-blue-600/35 border-blue-600 bg-blue-50/20'
+                          : 'border-zinc-300'
+                      }`}
                     />
                   </div>
 
@@ -950,6 +1554,7 @@ export function StudioWorkspace({
                     </div>
                     <textarea
                       id="prof-bio"
+                      data-health-field="profile-bio"
                       rows={4}
                       maxLength={1500}
                       value={portfolio.profile.bio}
@@ -959,7 +1564,11 @@ export function StudioWorkspace({
                           profile: { ...prev.profile, bio: e.target.value },
                         }))
                       }
-                      className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                      className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                        highlightedField === 'profile-bio'
+                          ? 'ring-2 ring-blue-600/35 border-blue-600 bg-blue-50/20'
+                          : 'border-zinc-300'
+                      }`}
                     />
                   </div>
 
@@ -970,6 +1579,7 @@ export function StudioWorkspace({
                       </label>
                       <input
                         id="prof-location"
+                        data-health-field="profile-location"
                         type="text"
                         maxLength={80}
                         value={portfolio.profile.location}
@@ -979,7 +1589,11 @@ export function StudioWorkspace({
                             profile: { ...prev.profile, location: e.target.value },
                           }))
                         }
-                        className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                        className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                          highlightedField === 'profile-location'
+                            ? 'ring-2 ring-blue-600/35 border-blue-600 bg-blue-50/20'
+                            : 'border-zinc-300'
+                        }`}
                       />
                     </div>
                     <div>
@@ -1009,6 +1623,7 @@ export function StudioWorkspace({
                       </label>
                       <input
                         id="prof-exp"
+                        data-health-field="profile-experience"
                         type="text"
                         maxLength={40}
                         value={portfolio.profile.experienceYears}
@@ -1019,7 +1634,11 @@ export function StudioWorkspace({
                           }))
                         }
                         placeholder="e.g., 2+ Years"
-                        className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                        className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                          highlightedField === 'profile-experience'
+                            ? 'ring-2 ring-blue-600/35 border-blue-600 bg-blue-50/20'
+                            : 'border-zinc-300'
+                        }`}
                       />
                     </div>
                     <div>
@@ -1062,11 +1681,28 @@ export function StudioWorkspace({
                     </div>
                   </div>
 
-                  {/* Portrait Preset or URL */}
+                  {/* Portrait Upload, Preset, or URL */}
                   <div className="space-y-3 pt-2 border-t border-zinc-200">
-                    <span className="block text-xs font-medium text-zinc-700">
-                      Profile Photo
-                    </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-zinc-700">Profile Photo</span>
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-medium cursor-pointer">
+                        {uploadingTarget === 'avatar' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          {uploadingTarget === 'avatar' ? 'Uploading...' : 'Upload Photo'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          disabled={uploadingTarget !== null}
+                          onChange={(e) => handleUploadImage('avatar', e)}
+                          className="sr-only"
+                        />
+                      </label>
+                    </div>
                     <div className="flex flex-wrap items-center gap-3">
                       {PRESET_AVATARS.map((preset) => (
                         <button
@@ -1099,19 +1735,29 @@ export function StudioWorkspace({
                         </button>
                       )}
                     </div>
-                    <input
-                      type="url"
-                      aria-label="Profile photo URL"
-                      value={portfolio.profile.avatarUrl}
-                      onChange={(e) =>
-                        updateField((prev) => ({
-                          ...prev,
-                          profile: { ...prev.profile, avatarUrl: e.target.value },
-                        }))
-                      }
-                      placeholder="Paste an https:// portrait image URL"
-                      className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-xs font-mono-tabular focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-                    />
+                    <div className="flex items-center gap-3">
+                      <div className="w-11 h-11 rounded-full overflow-hidden border border-zinc-200 shrink-0">
+                        <SafeImage
+                          src={portfolio.profile.avatarUrl}
+                          alt={portfolio.profile.fullName || 'Profile avatar'}
+                          fallbackLabel={portfolio.profile.fullName || 'FF'}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                      <input
+                        type="url"
+                        aria-label="Profile photo URL"
+                        value={portfolio.profile.avatarUrl}
+                        onChange={(e) =>
+                          updateField((prev) => ({
+                            ...prev,
+                            profile: { ...prev.profile, avatarUrl: e.target.value },
+                          }))
+                        }
+                        placeholder="Upload above or paste an https:// portrait URL"
+                        className="flex-1 rounded-lg border border-zinc-300 px-3 py-2 text-xs font-mono-tabular focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                      />
+                    </div>
                   </div>
                 </div>
               )}
@@ -1426,6 +2072,7 @@ export function StudioWorkspace({
                           </button>
                         </div>
                         <textarea
+                          data-health-field="project-summary"
                           rows={3}
                           maxLength={1200}
                           value={activeProject.summary}
@@ -1437,7 +2084,11 @@ export function StudioWorkspace({
                               ),
                             }))
                           }
-                          className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                          className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                            highlightedField === 'project-summary'
+                              ? 'ring-2 ring-blue-600/35 border-blue-600 bg-blue-50/20'
+                              : 'border-zinc-300'
+                          }`}
                         />
                       </div>
 
@@ -1446,6 +2097,7 @@ export function StudioWorkspace({
                           Measurable Outcome
                         </label>
                         <input
+                          data-health-field="project-outcome"
                           type="text"
                           maxLength={300}
                           value={activeProject.outcome}
@@ -1458,7 +2110,11 @@ export function StudioWorkspace({
                             }))
                           }
                           placeholder="e.g., Cut onboarding time by 45% across 200 users"
-                          className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                          className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                            highlightedField === 'project-outcome'
+                              ? 'ring-2 ring-blue-600/35 border-blue-600 bg-blue-50/20'
+                              : 'border-zinc-300'
+                          }`}
                         />
                       </div>
 
@@ -1558,6 +2214,7 @@ export function StudioWorkspace({
                             Live Demo URL
                           </label>
                           <input
+                            data-health-field="project-live-url"
                             type="url"
                             value={activeProject.liveUrl}
                             onChange={(e) =>
@@ -1569,7 +2226,11 @@ export function StudioWorkspace({
                               }))
                             }
                             placeholder="https://..."
-                            className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-xs font-mono-tabular focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                            className={`w-full rounded-lg border px-3 py-2 text-xs font-mono-tabular focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                              highlightedField === 'project-live-url'
+                                ? 'ring-2 ring-blue-600/35 border-blue-600 bg-blue-50/20'
+                                : 'border-zinc-300'
+                            }`}
                           />
                         </div>
                         <div>
@@ -1610,9 +2271,28 @@ export function StudioWorkspace({
 
                       {/* Cover Image Selection */}
                       <div className="space-y-3 pt-2 border-t border-zinc-200">
-                        <span className="block text-xs font-medium text-zinc-700">
-                          Project Cover Image
-                        </span>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-zinc-700">
+                            Project Cover Image
+                          </span>
+                          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-medium cursor-pointer">
+                            {uploadingTarget === 'cover' ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                            )}
+                            <span>
+                              {uploadingTarget === 'cover' ? 'Uploading...' : 'Upload Cover'}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              disabled={uploadingTarget !== null}
+                              onChange={(e) => handleUploadImage('cover', e)}
+                              className="sr-only"
+                            />
+                          </label>
+                        </div>
                         <div className="flex flex-wrap items-center gap-2.5">
                           {PRESET_COVERS.map((preset) => (
                             <button
@@ -1645,6 +2325,7 @@ export function StudioWorkspace({
                             />
                           </div>
                           <input
+                            data-health-field="project-cover"
                             type="url"
                             aria-label="Cover image URL"
                             value={activeProject.coverImage}
@@ -1656,18 +2337,47 @@ export function StudioWorkspace({
                                 ),
                               }))
                             }
-                            placeholder="Or paste an https:// screenshot URL"
-                            className="flex-1 rounded-lg border border-zinc-300 px-3 py-2 text-xs font-mono-tabular focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                            placeholder="Upload above or paste an https:// screenshot URL"
+                            className={`flex-1 rounded-lg border px-3 py-2 text-xs font-mono-tabular focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                              highlightedField === 'project-cover'
+                                ? 'ring-2 ring-blue-600/35 border-blue-600 bg-blue-50/20'
+                                : 'border-zinc-300'
+                            }`}
                           />
                         </div>
                       </div>
 
                       {/* Additional Evidence Screenshots */}
                       <div className="space-y-3 pt-2 border-t border-zinc-200">
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-xs font-medium text-zinc-700">
                             Supporting Evidence Screenshots ({(activeProject.evidenceImages || []).length}/4)
                           </span>
+                          <label
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-50 text-xs font-medium text-zinc-800 ${
+                              (activeProject.evidenceImages || []).length >= 4 || uploadingTarget !== null
+                                ? 'opacity-50 pointer-events-none'
+                                : 'cursor-pointer'
+                            }`}
+                          >
+                            {uploadingTarget === 'evidence' ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                            )}
+                            <span>
+                              {uploadingTarget === 'evidence' ? 'Uploading...' : 'Upload Screenshot'}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              disabled={
+                                uploadingTarget !== null || (activeProject.evidenceImages || []).length >= 4
+                              }
+                              onChange={(e) => handleUploadImage('evidence', e)}
+                              className="sr-only"
+                            />
+                          </label>
                         </div>
                         <div className="flex items-center gap-2">
                           <input
@@ -1780,7 +2490,7 @@ export function StudioWorkspace({
               {section === 'health' && (
                 <HealthScorePanel
                   portfolio={portfolio}
-                  onNavigateSection={(target) => setSection(target)}
+                  onNavigateSection={handleHealthNavigate}
                 />
               )}
 
@@ -1805,6 +2515,200 @@ export function StudioWorkspace({
                 />
               )}
 
+              {/* Section 3F: Owner-Only Client Inquiry Inbox */}
+              {section === 'inquiries' && (
+                <div className="space-y-6">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div>
+                      <h2 className="font-display text-xl font-semibold text-zinc-900">
+                        Client Inquiry Inbox
+                      </h2>
+                      <p className="text-xs text-zinc-500 mt-1">
+                        Messages submitted from your public portfolio’s zero-login inquiry form are stored privately here.
+                      </p>
+                    </div>
+                    {user && (
+                      <button
+                        type="button"
+                        onClick={() => loadOwnerInquiries(user.id)}
+                        disabled={loadingInquiries}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 hover:border-zinc-300 text-xs font-medium text-zinc-700 cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${loadingInquiries ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <span>Refresh</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {!user ? (
+                    <div className="rounded-xl border border-dashed border-zinc-300 p-6 text-center space-y-3">
+                      <p className="text-sm text-zinc-600">
+                        Sign in with Google to receive and manage private client inquiries.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onRequireAuth('Sign in with Google to view your private Client Inquiry Inbox.')
+                        }
+                        className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer"
+                      >
+                        Sign In with Google
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(['all', 'new', 'read', 'archived'] as const).map((statusKey) => (
+                          <button
+                            key={statusKey}
+                            type="button"
+                            onClick={() => setInquiryFilter(statusKey)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-medium capitalize transition-colors cursor-pointer ${
+                              inquiryFilter === statusKey
+                                ? 'bg-zinc-900 text-white'
+                                : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200'
+                            }`}
+                          >
+                            {statusKey === 'all'
+                              ? `All (${inquiries.length})`
+                              : statusKey === 'new'
+                                ? `New (${inquiries.filter((i) => i.status === 'new').length})`
+                                : statusKey}
+                          </button>
+                        ))}
+                      </div>
+
+                      {loadingInquiries ? (
+                        <div className="rounded-xl border border-zinc-200 p-8 flex items-center justify-center gap-2 text-xs text-zinc-500">
+                          <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                          <span>Loading private inquiries...</span>
+                        </div>
+                      ) : inquiries.filter((i) => inquiryFilter === 'all' || i.status === inquiryFilter)
+                          .length === 0 ? (
+                        <div className="rounded-xl border border-dashed border-zinc-300 p-8 text-center space-y-2">
+                          <p className="text-sm font-medium text-zinc-800">
+                            No inquiries match this filter yet.
+                          </p>
+                          <p className="text-xs text-zinc-500">
+                            Visitors on your published <span className="font-mono-tabular">/p/{portfolio.slug}</span>{' '}
+                            page can message you without creating an account.
+                          </p>
+                        </div>
+                      ) : (
+                        <ul className="space-y-3">
+                          {inquiries
+                            .filter((i) => inquiryFilter === 'all' || i.status === inquiryFilter)
+                            .map((inq) => (
+                              <li
+                                key={inq.id}
+                                className="rounded-xl border border-zinc-200 bg-white p-4 space-y-3"
+                              >
+                                <div className="flex flex-wrap items-start justify-between gap-3">
+                                  <div className="min-w-0 space-y-0.5">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="text-sm font-semibold text-zinc-900">
+                                        {inq.senderName}
+                                      </span>
+                                      <span
+                                        className={`px-2 py-0.5 rounded text-[11px] font-medium capitalize ${
+                                          inq.status === 'new'
+                                            ? 'bg-blue-50 text-blue-700'
+                                            : inq.status === 'read'
+                                              ? 'bg-emerald-50 text-emerald-700'
+                                              : 'bg-zinc-100 text-zinc-600'
+                                        }`}
+                                      >
+                                        {inq.status}
+                                      </span>
+                                    </div>
+                                    <p className="text-xs text-zinc-600">
+                                      <a
+                                        href={`mailto:${inq.senderEmail}`}
+                                        className="text-blue-700 hover:underline font-mono-tabular"
+                                      >
+                                        {inq.senderEmail}
+                                      </a>
+                                      {inq.companyOrRole ? ` · ${inq.companyOrRole}` : ''}
+                                    </p>
+                                  </div>
+                                  <span className="text-[11px] font-mono-tabular text-zinc-400">
+                                    {new Date(inq.createdAt).toLocaleDateString()}
+                                  </span>
+                                </div>
+
+                                {(inq.projectScope || inq.budgetOrTimeline) && (
+                                  <div className="flex flex-wrap gap-2 text-[11px] text-zinc-600">
+                                    {inq.projectScope && (
+                                      <span className="px-2 py-0.5 rounded bg-zinc-100">
+                                        Scope: {inq.projectScope}
+                                      </span>
+                                    )}
+                                    {inq.budgetOrTimeline && (
+                                      <span className="px-2 py-0.5 rounded bg-zinc-100">
+                                        Timeline/Budget: {inq.budgetOrTimeline}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+
+                                <p className="text-xs text-zinc-800 leading-relaxed whitespace-pre-wrap bg-zinc-50 rounded-lg border border-zinc-100 p-3">
+                                  {inq.message}
+                                </p>
+
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                  <span className="text-[11px] text-zinc-400 font-mono-tabular">
+                                    Source: /p/{inq.portfolioSlug}
+                                  </span>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    {inq.status !== 'read' && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleUpdateInquiryStatus(inq.id, 'read')}
+                                        className="px-2.5 py-1 rounded-md border border-zinc-200 hover:border-zinc-300 text-[11px] font-medium text-zinc-700 cursor-pointer"
+                                      >
+                                        Mark Read
+                                      </button>
+                                    )}
+                                    {inq.status !== 'archived' ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleUpdateInquiryStatus(inq.id, 'archived')}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-zinc-200 hover:border-zinc-300 text-[11px] font-medium text-zinc-700 cursor-pointer"
+                                      >
+                                        <Archive className="w-3 h-3" aria-hidden="true" />
+                                        <span>Archive</span>
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleUpdateInquiryStatus(inq.id, 'read')}
+                                        className="px-2.5 py-1 rounded-md border border-zinc-200 hover:border-zinc-300 text-[11px] font-medium text-zinc-700 cursor-pointer"
+                                      >
+                                        Restore
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteInquiry(inq.id)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-red-200 hover:bg-red-50 text-[11px] font-medium text-red-700 cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3 h-3" aria-hidden="true" />
+                                      <span>Delete</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              </li>
+                            ))}
+                        </ul>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+
               {/* Section 4: Contact & Testimonials */}
               {section === 'contact' && (
                 <div className="space-y-6">
@@ -1823,6 +2727,7 @@ export function StudioWorkspace({
                         Public Contact Email
                       </label>
                       <input
+                        data-health-field="contact-email"
                         type="email"
                         maxLength={120}
                         value={portfolio.contact.email}
@@ -1832,7 +2737,11 @@ export function StudioWorkspace({
                             contact: { ...prev.contact, email: e.target.value },
                           }))
                         }
-                        className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                        className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                          highlightedField === 'contact-email'
+                            ? 'ring-2 ring-blue-600/35 border-blue-600 bg-blue-50/20'
+                            : 'border-zinc-300'
+                        }`}
                       />
                     </div>
                     <div>
@@ -1860,6 +2769,7 @@ export function StudioWorkspace({
                         GitHub URL
                       </label>
                       <input
+                        data-health-field="contact-github"
                         type="url"
                         value={portfolio.contact.github}
                         onChange={(e) =>
@@ -1869,7 +2779,11 @@ export function StudioWorkspace({
                           }))
                         }
                         placeholder="https://github.com/username"
-                        className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-xs font-mono-tabular focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                        className={`w-full rounded-lg border px-3 py-2 text-xs font-mono-tabular focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                          highlightedField === 'contact-github'
+                            ? 'ring-2 ring-blue-600/35 border-blue-600 bg-blue-50/20'
+                            : 'border-zinc-300'
+                        }`}
                       />
                     </div>
                     <div>
@@ -1877,6 +2791,7 @@ export function StudioWorkspace({
                         LinkedIn URL
                       </label>
                       <input
+                        data-health-field="contact-linkedin"
                         type="url"
                         value={portfolio.contact.linkedin}
                         onChange={(e) =>
@@ -1886,7 +2801,11 @@ export function StudioWorkspace({
                           }))
                         }
                         placeholder="https://linkedin.com/in/username"
-                        className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-xs font-mono-tabular focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                        className={`w-full rounded-lg border px-3 py-2 text-xs font-mono-tabular focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                          highlightedField === 'contact-linkedin'
+                            ? 'ring-2 ring-blue-600/35 border-blue-600 bg-blue-50/20'
+                            : 'border-zinc-300'
+                        }`}
                       />
                     </div>
                     <div>
@@ -2104,6 +3023,45 @@ export function StudioWorkspace({
                           <ExternalLink className="w-3.5 h-3.5" />
                         </button>
                       )}
+
+                      {hasSnapshotPending && (
+                        <button
+                          type="button"
+                          onClick={handlePublishUpdatedSnapshot}
+                          disabled={publishingSnapshot || publishing || saving}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-amber-900 hover:bg-amber-950 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
+                        >
+                          {publishingSnapshot && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          <span>Publish Updated Snapshot</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* QR Code Share Card */}
+                  <QrCodeCard
+                    url={liveUrl}
+                    label="Shareable Public Portfolio QR Code"
+                  />
+
+                  {/* Search & Social Link Preview */}
+                  <div className="rounded-xl border border-zinc-200 bg-white p-5 space-y-2.5">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">
+                      Social & Search Link Card Preview
+                    </span>
+                    <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3.5 space-y-1">
+                      <p className="text-[11px] font-mono-tabular text-emerald-700 truncate">
+                        {liveUrl}
+                      </p>
+                      <p className="text-sm font-semibold text-blue-700 leading-snug">
+                        {portfolio.profile.fullName || 'Creator'} —{' '}
+                        {portfolio.profile.headline || 'Freelancer Portfolio'} | FolioForge AI
+                      </p>
+                      <p className="text-xs text-zinc-600 line-clamp-2 leading-relaxed">
+                        {portfolio.profile.tagline ||
+                          portfolio.profile.bio ||
+                          'Verified case studies, proof-backed skills, and direct client inquiries.'}
+                      </p>
                     </div>
                   </div>
 
@@ -2146,6 +3104,14 @@ export function StudioWorkspace({
           </div>
         )}
       </div>
+
+      <ResumeImportModal
+        open={resumeModalOpen}
+        isSignedIn={Boolean(user)}
+        onRequireAuth={(msg) => onRequireAuth(msg)}
+        onClose={() => setResumeModalOpen(false)}
+        onApplyImport={handleApplyResumeImport}
+      />
     </div>
   );
 }

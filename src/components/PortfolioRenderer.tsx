@@ -1,19 +1,25 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowUpRight,
   Check,
+  CheckCircle2,
   Copy,
   ExternalLink,
   FileText,
   GitBranch,
   GitCommit,
   GitFork,
+  Loader2,
   Mail,
   MapPin,
+  Printer,
+  QrCode,
+  Send,
   Star,
   Users,
   X,
 } from 'lucide-react';
+import { submitPublicClientInquiry } from '../lib/api';
 import type {
   AnalyticsEventType,
   GitHubRepoEvidence,
@@ -23,6 +29,7 @@ import type {
 } from '../types/portfolio';
 import { computePortfolioEvidenceOverview, sanitizeExternalUrl } from '../types/portfolio';
 import { PortfolioRepresentativeChat } from './PortfolioRepresentativeChat';
+import { QrCodeCard } from './QrCodeCard';
 import { SafeImage } from './SafeImage';
 
 export interface TailoredViewBannerMeta {
@@ -92,7 +99,14 @@ export function PortfolioRenderer({
   tailoredMeta,
   onTrackEvent,
 }: PortfolioRendererProps) {
-  const isNoir = portfolio.template === 'noir';
+  const isTerminal = portfolio.template === 'terminal';
+  const isMinimal = portfolio.template === 'minimal';
+  const isNoir = portfolio.template === 'noir' || isTerminal;
+  const headingFontClass = isTerminal
+    ? 'font-mono-heading tracking-tight'
+    : isMinimal
+      ? 'font-sans tracking-tight'
+      : 'font-display tracking-tight';
   const accent = ACCENT_MAP[portfolio.accent] || ACCENT_MAP.cobalt;
 
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
@@ -100,6 +114,19 @@ export function PortfolioRenderer({
   const [filterBySkillId, setFilterBySkillId] = useState<string | null>(null);
   const [activeProject, setActiveProject] = useState<PortfolioProject | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [showQrPanel, setShowQrPanel] = useState(false);
+
+  // Client inquiry form state
+  const [inqName, setInqName] = useState('');
+  const [inqEmail, setInqEmail] = useState('');
+  const [inqCompany, setInqCompany] = useState('');
+  const [inqScope, setInqScope] = useState('');
+  const [inqBudget, setInqBudget] = useState('');
+  const [inqMessage, setInqMessage] = useState('');
+  const [inqWebsite, setInqWebsite] = useState('');
+  const [inqSubmitting, setInqSubmitting] = useState(false);
+  const [inqError, setInqError] = useState<string | null>(null);
+  const [inqSuccess, setInqSuccess] = useState<string | null>(null);
 
   const evidenceOverview = useMemo(() => computePortfolioEvidenceOverview(portfolio), [portfolio]);
 
@@ -182,10 +209,6 @@ export function PortfolioRenderer({
     { label: 'Schedule Call', href: sanitizeExternalUrl(portfolio.contact.bookingUrl) },
   ].filter((item) => Boolean(item.href));
 
-  const primaryMailHref = portfolio.contact.email
-    ? `mailto:${portfolio.contact.email}`
-    : contactLinks[0]?.href || '#contact';
-
   const initials = portfolio.profile.fullName
     .split(/\s+/)
     .filter(Boolean)
@@ -193,25 +216,87 @@ export function PortfolioRenderer({
     .map((part) => part[0]?.toUpperCase() || '')
     .join('');
 
+  const handleInquirySubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (isPreview) return;
+    setInqError(null);
+    setInqSuccess(null);
+    if (inqName.trim().length < 2) {
+      setInqError('Please enter your name.');
+      return;
+    }
+    if (!inqEmail.trim().includes('@')) {
+      setInqError('Please enter a valid work or personal email address.');
+      return;
+    }
+    if (inqMessage.trim().length < 10) {
+      setInqError('Please share a brief message (at least 10 characters).');
+      return;
+    }
+
+    setInqSubmitting(true);
+    try {
+      const res = await submitPublicClientInquiry({
+        slug: portfolio.slug,
+        senderName: inqName.trim(),
+        senderEmail: inqEmail.trim(),
+        companyOrRole: inqCompany.trim(),
+        projectScope: inqScope.trim(),
+        budgetOrTimeline: inqBudget.trim(),
+        message: inqMessage.trim(),
+        website: inqWebsite,
+      });
+      onTrackEvent?.('contact_click', 'inquiry-form', 'Submitted Inquiry Form');
+      setInqSuccess(
+        res.note ||
+          `Inquiry delivered to ${res.recipientName || portfolio.profile.fullName}'s private Studio inbox.`,
+      );
+      setInqName('');
+      setInqEmail('');
+      setInqCompany('');
+      setInqScope('');
+      setInqBudget('');
+      setInqMessage('');
+    } catch (err) {
+      setInqError(
+        err instanceof Error ? err.message : 'Unable to send your inquiry right now.',
+      );
+    } finally {
+      setInqSubmitting(false);
+    }
+  };
+
   return (
     <div
       className={`min-h-screen transition-colors ${
-        isNoir ? 'bg-[#09090B] text-zinc-100' : 'bg-[#FAF9F6] text-zinc-900'
+        isTerminal
+          ? 'bg-[#0B1120] text-slate-100'
+          : isNoir
+            ? 'bg-[#09090B] text-zinc-100'
+            : isMinimal
+              ? 'bg-white text-zinc-950'
+              : 'bg-[#FAF9F6] text-zinc-900'
       }`}
     >
       {/* Top Bar Contract: 3 zones separated by gap-8 */}
       <header
         className={`border-b ${
-          isNoir ? 'border-zinc-800 bg-[#09090B]/95' : 'border-zinc-200 bg-[#FAF9F6]/95'
-        } ${isPreview ? '' : 'sticky top-0 z-30 backdrop-blur-sm'}`}
+          isTerminal
+            ? 'border-slate-800 bg-[#0B1120]/95'
+            : isNoir
+              ? 'border-zinc-800 bg-[#09090B]/95'
+              : isMinimal
+                ? 'border-zinc-900 bg-white/95'
+                : 'border-zinc-200 bg-[#FAF9F6]/95'
+        } ${isPreview ? '' : 'sticky top-0 z-30 backdrop-blur-sm'} no-print`}
       >
-        <div className="max-w-6xl mx-auto px-6 py-4 flex items-center justify-between gap-8">
+        <div className="max-w-6xl mx-auto px-6 py-4 flex items-center justify-between gap-4 sm:gap-8">
           <a
             href="#overview"
             onClick={(e) => {
               if (isPreview) e.preventDefault();
             }}
-            className="font-display text-lg font-semibold tracking-tight whitespace-nowrap shrink-0"
+            className={`${headingFontClass} text-lg font-semibold whitespace-nowrap shrink-0`}
           >
             {portfolio.profile.fullName}
           </a>
@@ -256,7 +341,39 @@ export function PortfolioRenderer({
             </a>
           </nav>
 
-          <div className="shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            {!isPreview && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  title="Download printable PDF"
+                  className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
+                    isNoir
+                      ? 'border-zinc-700 text-zinc-200 hover:bg-zinc-900'
+                      : 'border-zinc-300 text-zinc-700 hover:bg-zinc-100'
+                  }`}
+                >
+                  <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowQrPanel((prev) => !prev)}
+                  title="Show scannable QR code"
+                  aria-expanded={showQrPanel}
+                  className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
+                    isNoir
+                      ? 'border-zinc-700 text-zinc-200 hover:bg-zinc-900'
+                      : 'border-zinc-300 text-zinc-700 hover:bg-zinc-100'
+                  }`}
+                >
+                  <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>QR</span>
+                </button>
+              </>
+            )}
+
             {onBackToBuilder && !isPreview ? (
               <button
                 type="button"
@@ -267,7 +384,7 @@ export function PortfolioRenderer({
               </button>
             ) : (
               <a
-                href={primaryMailHref}
+                href="#contact"
                 onClick={() =>
                   onTrackEvent?.('contact_click', 'header-cta', portfolio.contact.ctaLabel || 'Header CTA')
                 }
@@ -324,7 +441,7 @@ export function PortfolioRenderer({
               </div>
 
               <h1
-                className="font-display text-4xl sm:text-5xl font-semibold tracking-tight leading-[1.08]"
+                className={`${headingFontClass} text-4xl sm:text-5xl font-semibold leading-[1.08]`}
                 style={{ textWrap: 'balance' }}
               >
                 {portfolio.profile.tagline ||
@@ -354,7 +471,7 @@ export function PortfolioRenderer({
               )}
               <div className="flex flex-wrap items-center gap-4">
                 <a
-                  href={primaryMailHref}
+                  href="#contact"
                   onClick={() =>
                     onTrackEvent?.('contact_click', 'hero-cta', portfolio.contact.ctaLabel || 'Hero CTA')
                   }
@@ -401,7 +518,7 @@ export function PortfolioRenderer({
                   >
                     {initials || 'FP'}
                   </div>
-                  <p className="font-display text-xl font-medium">{portfolio.profile.fullName}</p>
+                  <p className={`${headingFontClass} text-xl font-medium`}>{portfolio.profile.fullName}</p>
                   <p className={`text-sm mt-1 ${isNoir ? 'text-zinc-400' : 'text-zinc-500'}`}>
                     {portfolio.profile.headline}
                   </p>
@@ -449,7 +566,7 @@ export function PortfolioRenderer({
         <section id="works" className="space-y-8">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
             <div>
-              <h2 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight">
+              <h2 className={`${headingFontClass} text-2xl sm:text-3xl font-semibold tracking-tight`}>
                 Selected Works
               </h2>
               <p className={`mt-1.5 text-sm ${isNoir ? 'text-zinc-400' : 'text-zinc-600'}`}>
@@ -576,7 +693,7 @@ export function PortfolioRenderer({
                         )}
                       </div>
 
-                      <h3 className="font-display text-xl sm:text-2xl font-semibold tracking-tight">
+                      <h3 className={`${headingFontClass} text-xl sm:text-2xl font-semibold tracking-tight`}>
                         <button
                           type="button"
                           onClick={() => {
@@ -675,7 +792,7 @@ export function PortfolioRenderer({
         <section id="capabilities" className="space-y-8">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
             <div>
-              <h2 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight">
+              <h2 className={`${headingFontClass} text-2xl sm:text-3xl font-semibold tracking-tight`}>
                 Skills & Capabilities
               </h2>
               <p className={`mt-1.5 text-sm ${isNoir ? 'text-zinc-400' : 'text-zinc-600'}`}>
@@ -779,7 +896,7 @@ export function PortfolioRenderer({
                             ? 'Project evidence attached'
                             : 'Declared skill (no connected project proof yet)'}
                       </div>
-                      <h3 className="font-display text-xl font-semibold mt-1">
+                      <h3 className={`${headingFontClass} text-xl font-semibold mt-1`}>
                         Evidence for {selectedSkillRecord.skill.name}
                       </h3>
                     </div>
@@ -934,7 +1051,7 @@ export function PortfolioRenderer({
         {/* Client / Mentor Testimonials */}
         {portfolio.testimonials.length > 0 && (
           <section className="space-y-6">
-            <h2 className="font-display text-2xl font-semibold tracking-tight">
+            <h2 className={`${headingFontClass} text-2xl font-semibold tracking-tight`}>
               Recommendations
             </h2>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -961,24 +1078,31 @@ export function PortfolioRenderer({
           </section>
         )}
 
-        {/* Contact & Public URL Footer Block */}
+        {/* Contact & Zero-Login Client Inquiry Section */}
         <section
           id="contact"
           className={`rounded-2xl border p-8 sm:p-10 space-y-8 ${
-            isNoir ? 'border-zinc-800 bg-[#111114]' : 'border-zinc-200 bg-white'
+            isTerminal
+              ? 'border-slate-800 bg-slate-900/70'
+              : isNoir
+                ? 'border-zinc-800 bg-[#111114]'
+                : isMinimal
+                  ? 'border-zinc-900 bg-white'
+                  : 'border-zinc-200 bg-white'
           }`}
         >
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
             <div className="space-y-2 max-w-xl">
-              <h2 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight">
+              <h2 className={`${headingFontClass} text-2xl sm:text-3xl font-semibold`}>
                 Let’s work together
               </h2>
               <p className={`text-sm leading-relaxed ${isNoir ? 'text-zinc-400' : 'text-zinc-600'}`}>
-                Reach out directly via email or explore my verified work across external platforms.
+                Send a direct project inquiry below (no login required) or reach out via external
+                links.
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3 no-print">
               {portfolio.contact.email && (
                 <a
                   href={`mailto:${portfolio.contact.email}`}
@@ -1012,8 +1136,233 @@ export function PortfolioRenderer({
                   </>
                 )}
               </button>
+              {!isPreview && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className={`inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg text-sm font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                      isNoir
+                        ? 'border-zinc-700 text-zinc-200 hover:bg-zinc-800'
+                        : 'border-zinc-300 text-zinc-800 hover:bg-zinc-50'
+                    }`}
+                  >
+                    <Printer className="w-4 h-4" aria-hidden="true" />
+                    <span>Download PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowQrPanel((prev) => !prev)}
+                    className={`inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg text-sm font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                      isNoir
+                        ? 'border-zinc-700 text-zinc-200 hover:bg-zinc-800'
+                        : 'border-zinc-300 text-zinc-800 hover:bg-zinc-50'
+                    }`}
+                  >
+                    <QrCode className="w-4 h-4" aria-hidden="true" />
+                    <span>{showQrPanel ? 'Hide QR' : 'QR Share'}</span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
+
+          {showQrPanel && !isPreview && (
+            <div className="no-print">
+              <QrCodeCard
+                url={publicUrl}
+                label={`Share ${portfolio.profile.fullName}'s portfolio`}
+                darkSurface={isNoir}
+              />
+            </div>
+          )}
+
+          {/* Direct Client Inquiry Form */}
+          <form
+            onSubmit={handleInquirySubmit}
+            className={`no-print pt-6 border-t space-y-4 ${
+              isNoir ? 'border-zinc-800' : 'border-zinc-100'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold">Direct Project / Role Inquiry</h3>
+              {isPreview && (
+                <span className={`text-xs ${isNoir ? 'text-zinc-400' : 'text-zinc-500'}`}>
+                  Preview mode — live visitors submit messages to your Studio Inbox here
+                </span>
+              )}
+            </div>
+
+            {/* Honeypot anti-spam field */}
+            <div className="hidden" aria-hidden="true">
+              <label htmlFor="inq-website">Website</label>
+              <input
+                id="inq-website"
+                type="text"
+                tabIndex={-1}
+                autoComplete="off"
+                value={inqWebsite}
+                onChange={(e) => setInqWebsite(e.target.value)}
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label
+                  htmlFor="inq-name"
+                  className={`block text-xs font-medium mb-1 ${
+                    isNoir ? 'text-zinc-300' : 'text-zinc-700'
+                  }`}
+                >
+                  Your Name *
+                </label>
+                <input
+                  id="inq-name"
+                  type="text"
+                  required
+                  maxLength={80}
+                  disabled={isPreview || inqSubmitting}
+                  value={inqName}
+                  onChange={(e) => setInqName(e.target.value)}
+                  placeholder="Alex Rivera"
+                  className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                    isNoir
+                      ? 'border-zinc-700 bg-zinc-900 text-zinc-100 placeholder:text-zinc-500'
+                      : 'border-zinc-300 bg-white text-zinc-900'
+                  }`}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="inq-email"
+                  className={`block text-xs font-medium mb-1 ${
+                    isNoir ? 'text-zinc-300' : 'text-zinc-700'
+                  }`}
+                >
+                  Work or Personal Email *
+                </label>
+                <input
+                  id="inq-email"
+                  type="email"
+                  required
+                  maxLength={120}
+                  disabled={isPreview || inqSubmitting}
+                  value={inqEmail}
+                  onChange={(e) => setInqEmail(e.target.value)}
+                  placeholder="alex@company.com"
+                  className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                    isNoir
+                      ? 'border-zinc-700 bg-zinc-900 text-zinc-100 placeholder:text-zinc-500'
+                      : 'border-zinc-300 bg-white text-zinc-900'
+                  }`}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+              <input
+                type="text"
+                aria-label="Company or Role"
+                maxLength={100}
+                disabled={isPreview || inqSubmitting}
+                value={inqCompany}
+                onChange={(e) => setInqCompany(e.target.value)}
+                placeholder="Company / Team (optional)"
+                className={`rounded-lg border px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                  isNoir
+                    ? 'border-zinc-700 bg-zinc-900 text-zinc-100 placeholder:text-zinc-500'
+                    : 'border-zinc-300 bg-white text-zinc-900'
+                }`}
+              />
+              <input
+                type="text"
+                aria-label="Project Scope"
+                maxLength={120}
+                disabled={isPreview || inqSubmitting}
+                value={inqScope}
+                onChange={(e) => setInqScope(e.target.value)}
+                placeholder="Scope (e.g., MVP build, Frontend sprint)"
+                className={`rounded-lg border px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                  isNoir
+                    ? 'border-zinc-700 bg-zinc-900 text-zinc-100 placeholder:text-zinc-500'
+                    : 'border-zinc-300 bg-white text-zinc-900'
+                }`}
+              />
+              <input
+                type="text"
+                aria-label="Timeline or Budget"
+                maxLength={80}
+                disabled={isPreview || inqSubmitting}
+                value={inqBudget}
+                onChange={(e) => setInqBudget(e.target.value)}
+                placeholder="Timeline / Budget (optional)"
+                className={`rounded-lg border px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                  isNoir
+                    ? 'border-zinc-700 bg-zinc-900 text-zinc-100 placeholder:text-zinc-500'
+                    : 'border-zinc-300 bg-white text-zinc-900'
+                }`}
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="inq-message"
+                className={`block text-xs font-medium mb-1 ${
+                  isNoir ? 'text-zinc-300' : 'text-zinc-700'
+                }`}
+              >
+                Project Details or Opportunity Brief *
+              </label>
+              <textarea
+                id="inq-message"
+                rows={3}
+                required
+                maxLength={2000}
+                disabled={isPreview || inqSubmitting}
+                value={inqMessage}
+                onChange={(e) => setInqMessage(e.target.value)}
+                placeholder="Tell me what you're building, target timeline, or role details..."
+                className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                  isNoir
+                    ? 'border-zinc-700 bg-zinc-900 text-zinc-100 placeholder:text-zinc-500'
+                    : 'border-zinc-300 bg-white text-zinc-900'
+                }`}
+              />
+            </div>
+
+            {inqError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-red-300 bg-red-50 px-3.5 py-2 text-xs text-red-700"
+              >
+                {inqError}
+              </div>
+            )}
+            {inqSuccess && (
+              <div
+                role="status"
+                className="rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800 flex items-center gap-2"
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" aria-hidden="true" />
+                <span>{inqSuccess}</span>
+              </div>
+            )}
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={isPreview || inqSubmitting}
+                className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-xs font-medium text-white transition-colors cursor-pointer disabled:opacity-50 ${accent.buttonBg} ${accent.buttonHover}`}
+              >
+                {inqSubmitting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>{inqSubmitting ? 'Sending...' : 'Send Direct Inquiry'}</span>
+              </button>
+            </div>
+          </form>
 
           {contactLinks.length > 0 && (
             <div
@@ -1313,6 +1662,13 @@ export function PortfolioRenderer({
           portfolio={portfolio}
           isNoir={isNoir}
           accent={portfolio.accent}
+          onSelectProject={(projectId) => {
+            const match = portfolio.projects.find((p) => p.id === projectId);
+            if (match) {
+              onTrackEvent?.('project_click', match.id, `${match.title} (AI Citation)`);
+              setActiveProject(match);
+            }
+          }}
         />
       )}
     </div>

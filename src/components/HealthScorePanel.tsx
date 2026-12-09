@@ -4,9 +4,15 @@ import {
   type PortfolioData,
 } from '../types/portfolio';
 
+interface HealthNavigateTarget {
+  sectionTarget: 'profile' | 'skills' | 'projects' | 'evidence' | 'contact';
+  fieldHint?: string;
+  projectId?: string;
+}
+
 interface HealthScorePanelProps {
   portfolio: PortfolioData;
-  onNavigateSection: (section: 'profile' | 'skills' | 'projects' | 'evidence' | 'contact') => void;
+  onNavigateSection: (target: HealthNavigateTarget) => void;
 }
 
 export function HealthScorePanel({
@@ -195,7 +201,13 @@ export function HealthScorePanel({
 
                 <button
                   type="button"
-                  onClick={() => onNavigateSection(item.sectionTarget)}
+                  onClick={() =>
+                    onNavigateSection({
+                      sectionTarget: item.sectionTarget,
+                      fieldHint: item.fieldHint,
+                      projectId: item.projectId,
+                    })
+                  }
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-50 text-xs font-medium text-zinc-800 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <span>Fix Now</span>

@@ -47,7 +47,9 @@
         },
         "published": { "type": "boolean" },
         "publishedAt": { "type": "string", "format": "date-time" },
-        "template": { "type": "string", "enum": ["editorial", "noir"] },
+        "publishedRevisionAt": { "type": "string", "format": "date-time" },
+        "hasUnpublishedChanges": { "type": "boolean" },
+        "template": { "type": "string", "enum": ["editorial", "noir", "minimal", "terminal"] },
         "accent": { "type": "string", "enum": ["cobalt", "emerald", "amber", "crimson"] },
         "fullName": { "type": "string", "minLength": 1, "maxLength": 80 },
         "headline": { "type": "string", "maxLength": 120 },
@@ -227,6 +229,8 @@
         },
         "published": { "type": "boolean" },
         "publishedAt": { "type": "string", "format": "date-time" },
+        "publishedRevisionAt": { "type": "string", "format": "date-time" },
+        "hasUnpublishedChanges": { "type": "boolean" },
         "approved": { "type": "boolean" },
         "approvedAt": { "type": "string", "format": "date-time" },
         "opportunityTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
@@ -237,7 +241,7 @@
         "matchedSkillNames": { "type": "array" },
         "missingSkillNames": { "type": "array" },
         "recommendations": { "type": "array" },
-        "template": { "type": "string", "enum": ["editorial", "noir"] },
+        "template": { "type": "string", "enum": ["editorial", "noir", "minimal", "terminal"] },
         "accent": { "type": "string", "enum": ["cobalt", "emerald", "amber", "crimson"] },
         "fullName": { "type": "string", "minLength": 1, "maxLength": 80 },
         "headline": { "type": "string", "maxLength": 120 },
@@ -311,6 +315,117 @@
         "isTailored",
         "createdAt"
       ]
+    },
+    "PublishedPortfolioSnapshot": {
+      "title": "PublishedPortfolioSnapshot",
+      "description": "Explicitly published frozen snapshot keyed by canonical slug, completely isolated from private owner drafts and unpublished opportunity briefs.",
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 60,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "portfolioId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["primary", "tailored"] },
+        "published": { "type": "boolean" },
+        "approved": { "type": "boolean" },
+        "publishedAt": { "type": "string", "format": "date-time" },
+        "opportunityTitle": { "type": "string", "maxLength": 120 },
+        "matchPercentage": { "type": "number" },
+        "evidenceBackedCount": { "type": "number" },
+        "totalRequiredSkills": { "type": "number" },
+        "template": { "type": "string", "enum": ["editorial", "noir", "minimal", "terminal"] },
+        "accent": { "type": "string", "enum": ["cobalt", "emerald", "amber", "crimson"] },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "headline": { "type": "string", "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 240 },
+        "bio": { "type": "string", "maxLength": 1500 },
+        "location": { "type": "string", "maxLength": 80 },
+        "availability": { "type": "string", "maxLength": 80 },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "experienceYears": { "type": "string", "maxLength": 40 },
+        "completedProjectsLabel": { "type": "string", "maxLength": 60 },
+        "educationOrFocus": { "type": "string", "maxLength": 140 },
+        "contactEmail": { "type": "string", "maxLength": 120 },
+        "contactWebsite": { "type": "string", "maxLength": 500 },
+        "contactGithub": { "type": "string", "maxLength": 500 },
+        "contactLinkedin": { "type": "string", "maxLength": 500 },
+        "contactDribbble": { "type": "string", "maxLength": 500 },
+        "contactTwitter": { "type": "string", "maxLength": 500 },
+        "contactBookingUrl": { "type": "string", "maxLength": 500 },
+        "contactCtaLabel": { "type": "string", "maxLength": 60 },
+        "skills": { "type": "array" },
+        "projects": { "type": "array" },
+        "testimonials": { "type": "array" },
+        "githubEvidence": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "slug",
+        "ownerId",
+        "portfolioId",
+        "targetType",
+        "published",
+        "approved",
+        "template",
+        "accent",
+        "fullName",
+        "skills",
+        "projects",
+        "testimonials",
+        "githubEvidence",
+        "updatedAt"
+      ]
+    },
+    "ClientInquiry": {
+      "title": "ClientInquiry",
+      "description": "Prospective client inquiry submitted on a published portfolio without client login; readable and manageable strictly by the portfolio owner.",
+      "type": "object",
+      "properties": {
+        "portfolioOwnerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "portfolioSlug": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 60,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "portfolioTitle": { "type": "string", "maxLength": 120 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "senderEmail": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "companyOrRole": { "type": "string", "maxLength": 100 },
+        "projectScope": { "type": "string", "maxLength": 140 },
+        "budgetOrTimeline": { "type": "string", "maxLength": 100 },
+        "message": { "type": "string", "minLength": 5, "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["new", "read", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "portfolioOwnerId",
+        "portfolioSlug",
+        "senderName",
+        "senderEmail",
+        "message",
+        "status",
+        "createdAt"
+      ]
+    },
+    "MediaAsset": {
+      "title": "MediaAsset",
+      "description": "Resized owner-uploaded image payload served via /api/media/:ownerId/:assetId when public.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "mimeType": { "type": "string", "enum": ["image/jpeg", "image/webp", "image/png"] },
+        "dataBase64": { "type": "string", "minLength": 8, "maxLength": 280000 },
+        "sizeBytes": { "type": "number" },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "mimeType", "dataBase64", "sizeBytes", "isPublic", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -324,23 +439,23 @@
     },
     "/portfolios/{userId}": {
       "schema": { "$ref": "#/entities/Portfolio" },
-      "description": "Root portfolio document keyed by owner UID; publicly readable when published == true, otherwise owner-only."
+      "description": "Private owner draft portfolio root document keyed by owner UID; accessible strictly by owner."
     },
     "/portfolios/{userId}/skills/{skillId}": {
       "schema": { "$ref": "#/entities/PortfolioSkill" },
-      "description": "Portfolio skills subcollection gated by parent portfolio published status or owner identity."
+      "description": "Private draft portfolio skills subcollection accessible strictly by the owner."
     },
     "/portfolios/{userId}/projects/{projectId}": {
       "schema": { "$ref": "#/entities/PortfolioProject" },
-      "description": "Portfolio project case studies subcollection gated by parent portfolio published status or owner identity."
+      "description": "Private draft portfolio project case studies subcollection accessible strictly by the owner."
     },
     "/portfolios/{userId}/testimonials/{testimonialId}": {
       "schema": { "$ref": "#/entities/PortfolioTestimonial" },
-      "description": "Portfolio recommendations subcollection gated by parent portfolio published status or owner identity."
+      "description": "Private draft portfolio recommendations subcollection accessible strictly by the owner."
     },
     "/portfolios/{userId}/githubEvidence/{evidenceId}": {
       "schema": { "$ref": "#/entities/GitHubRepoEvidence" },
-      "description": "Public GitHub REST API evidence analyses linked to portfolio skills and projects, gated by parent portfolio published status or owner identity."
+      "description": "Owner GitHub REST API evidence analyses linked to portfolio skills and projects."
     },
     "/portfolios/{userId}/opportunities/{opportunityId}": {
       "schema": { "$ref": "#/entities/OpportunityAnalysis" },
@@ -350,25 +465,37 @@
       "schema": { "$ref": "#/entities/AnalyticsEvent" },
       "description": "Append-only public client engagement events readable strictly by the portfolio owner."
     },
+    "/portfolios/{userId}/inquiries/{inquiryId}": {
+      "schema": { "$ref": "#/entities/ClientInquiry" },
+      "description": "Client inquiries submitted on published portfolios; append-only for published targets and owner-only read/manage."
+    },
+    "/portfolios/{userId}/mediaAssets/{assetId}": {
+      "schema": { "$ref": "#/entities/MediaAsset" },
+      "description": "Resized portfolio avatar & project screenshot blobs uploaded by verified owner and served by ID via /api/media."
+    },
+    "/publishedPortfolios/{slug}": {
+      "schema": { "$ref": "#/entities/PublishedPortfolioSnapshot" },
+      "description": "Explicitly published public portfolio snapshot keyed by canonical slug; isolated from owner drafts and private client requirements."
+    },
     "/tailoredPortfolios/{tailoredId}": {
       "schema": { "$ref": "#/entities/TailoredPortfolio" },
-      "description": "Opportunity-specific tailored portfolios requiring explicit owner approval before public access."
+      "description": "Private owner tailored portfolio workspace requiring explicit approval before snapshotting to /publishedPortfolios/{slug}."
     },
     "/tailoredPortfolios/{tailoredId}/skills/{skillId}": {
       "schema": { "$ref": "#/entities/PortfolioSkill" },
-      "description": "Curated skills subcollection for a tailored portfolio."
+      "description": "Owner-only curated skills subcollection for a tailored portfolio."
     },
     "/tailoredPortfolios/{tailoredId}/projects/{projectId}": {
       "schema": { "$ref": "#/entities/PortfolioProject" },
-      "description": "Selected relevant project case studies for a tailored portfolio."
+      "description": "Owner-only selected project case studies for a tailored portfolio."
     },
     "/tailoredPortfolios/{tailoredId}/testimonials/{testimonialId}": {
       "schema": { "$ref": "#/entities/PortfolioTestimonial" },
-      "description": "Recommendations carried onto a tailored portfolio."
+      "description": "Owner-only recommendations carried onto a tailored portfolio."
     },
     "/tailoredPortfolios/{tailoredId}/githubEvidence/{evidenceId}": {
       "schema": { "$ref": "#/entities/GitHubRepoEvidence" },
-      "description": "Relevant GitHub repository evidence attached to a tailored portfolio."
+      "description": "Owner-only GitHub repository evidence attached to a tailored portfolio."
     }
   }
 }

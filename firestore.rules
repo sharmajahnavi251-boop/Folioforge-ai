@@ -50,7 +50,8 @@ service cloud.firestore {
         (
           val == '' ||
           val.matches('^https?://.*') ||
-          (val.matches('^/src/assets/images/[A-Za-z0-9_.-]+$') && !val.matches('.*\\.\\..*'))
+          (val.matches('^/src/assets/images/[A-Za-z0-9_.-]+$') && !val.matches('.*\\.\\..*')) ||
+          (val.matches('^/api/media/[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$') && !val.matches('.*\\.\\..*'))
         );
     }
 
@@ -59,6 +60,14 @@ service cloud.firestore {
         val.size() >= 19 &&
         val.size() <= 500 &&
         val.matches('^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?$');
+    }
+
+    function isPublishedSnapshotActive(userId, slug) {
+      return isValidSlug(slug) &&
+        exists(/databases/$(database)/documents/publishedPortfolios/$(slug)) &&
+        get(/databases/$(database)/documents/publishedPortfolios/$(slug)).data.ownerId == userId &&
+        get(/databases/$(database)/documents/publishedPortfolios/$(slug)).data.published == true &&
+        get(/databases/$(database)/documents/publishedPortfolios/$(slug)).data.approved == true;
     }
 
     // --- Validation Blueprints ---
@@ -92,7 +101,8 @@ service cloud.firestore {
           'ownerId', 'slug', 'published', 'template', 'accent', 'fullName', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'ownerId', 'slug', 'published', 'publishedAt', 'template', 'accent',
+          'ownerId', 'slug', 'published', 'publishedAt', 'publishedRevisionAt', 'hasUnpublishedChanges',
+          'template', 'accent',
           'fullName', 'headline', 'tagline', 'bio', 'location', 'availability', 'avatarUrl',
           'experienceYears', 'completedProjectsLabel', 'educationOrFocus',
           'contactEmail', 'contactWebsite', 'contactGithub', 'contactLinkedin',
@@ -104,7 +114,9 @@ service cloud.firestore {
         isValidSlug(data.slug) &&
         data.published is bool &&
         (!('publishedAt' in data) || data.publishedAt == null || data.publishedAt is timestamp) &&
-        data.template in ['editorial', 'noir'] &&
+        (!('publishedRevisionAt' in data) || data.publishedRevisionAt == null || data.publishedRevisionAt is timestamp || (data.publishedRevisionAt is string && data.publishedRevisionAt.size() <= 64)) &&
+        (!('hasUnpublishedChanges' in data) || data.hasUnpublishedChanges is bool) &&
+        data.template in ['editorial', 'noir', 'minimal', 'terminal'] &&
         data.accent in ['cobalt', 'emerald', 'amber', 'crimson'] &&
         data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 80 &&
         (!('headline' in data) || (data.headline is string && data.headline.size() <= 120)) &&
@@ -128,6 +140,60 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidPublishedSnapshot(data, slugParam) {
+      return data.keys().hasAll([
+          'slug', 'ownerId', 'portfolioId', 'targetType', 'published', 'approved',
+          'template', 'accent', 'fullName', 'skills', 'projects', 'testimonials', 'githubEvidence', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'slug', 'ownerId', 'portfolioId', 'targetType', 'published', 'approved', 'publishedAt',
+          'opportunityTitle', 'matchPercentage', 'evidenceBackedCount', 'totalRequiredSkills',
+          'template', 'accent', 'fullName', 'headline', 'tagline', 'bio', 'location', 'availability', 'avatarUrl',
+          'experienceYears', 'completedProjectsLabel', 'educationOrFocus',
+          'contactEmail', 'contactWebsite', 'contactGithub', 'contactLinkedin',
+          'contactDribbble', 'contactTwitter', 'contactBookingUrl', 'contactCtaLabel',
+          'skills', 'projects', 'testimonials', 'githubEvidence', 'updatedAt'
+        ]) &&
+        data.slug == slugParam &&
+        isValidSlug(data.slug) &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.portfolioId) &&
+        data.targetType in ['primary', 'tailored'] &&
+        (data.targetType == 'primary' ? data.portfolioId == request.auth.uid : data.portfolioId != request.auth.uid) &&
+        data.published == true &&
+        data.approved == true &&
+        (!('publishedAt' in data) || data.publishedAt == null || data.publishedAt is timestamp || (data.publishedAt is string && data.publishedAt.size() <= 64)) &&
+        (!('opportunityTitle' in data) || (data.opportunityTitle is string && data.opportunityTitle.size() <= 120)) &&
+        (!('matchPercentage' in data) || (data.matchPercentage is number && data.matchPercentage >= 0 && data.matchPercentage <= 100)) &&
+        (!('evidenceBackedCount' in data) || (data.evidenceBackedCount is number && data.evidenceBackedCount >= 0 && data.evidenceBackedCount <= 50)) &&
+        (!('totalRequiredSkills' in data) || (data.totalRequiredSkills is number && data.totalRequiredSkills >= 0 && data.totalRequiredSkills <= 50)) &&
+        data.template in ['editorial', 'noir', 'minimal', 'terminal'] &&
+        data.accent in ['cobalt', 'emerald', 'amber', 'crimson'] &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 80 &&
+        (!('headline' in data) || (data.headline is string && data.headline.size() <= 120)) &&
+        (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 240)) &&
+        (!('bio' in data) || (data.bio is string && data.bio.size() <= 1500)) &&
+        (!('location' in data) || (data.location is string && data.location.size() <= 80)) &&
+        (!('availability' in data) || (data.availability is string && data.availability.size() <= 80)) &&
+        (!('avatarUrl' in data) || isSafeUrlOrEmpty(data.avatarUrl)) &&
+        (!('experienceYears' in data) || (data.experienceYears is string && data.experienceYears.size() <= 40)) &&
+        (!('completedProjectsLabel' in data) || (data.completedProjectsLabel is string && data.completedProjectsLabel.size() <= 60)) &&
+        (!('educationOrFocus' in data) || (data.educationOrFocus is string && data.educationOrFocus.size() <= 140)) &&
+        (!('contactEmail' in data) || (data.contactEmail is string && data.contactEmail.size() <= 120)) &&
+        (!('contactWebsite' in data) || isSafeUrlOrEmpty(data.contactWebsite)) &&
+        (!('contactGithub' in data) || isSafeUrlOrEmpty(data.contactGithub)) &&
+        (!('contactLinkedin' in data) || isSafeUrlOrEmpty(data.contactLinkedin)) &&
+        (!('contactDribbble' in data) || isSafeUrlOrEmpty(data.contactDribbble)) &&
+        (!('contactTwitter' in data) || isSafeUrlOrEmpty(data.contactTwitter)) &&
+        (!('contactBookingUrl' in data) || isSafeUrlOrEmpty(data.contactBookingUrl)) &&
+        (!('contactCtaLabel' in data) || (data.contactCtaLabel is string && data.contactCtaLabel.size() <= 60)) &&
+        data.skills is list && data.skills.size() <= 40 && (data.skills.size() == 0 || data.skills[0] is map) &&
+        data.projects is list && data.projects.size() <= 24 && (data.projects.size() == 0 || data.projects[0] is map) &&
+        data.testimonials is list && data.testimonials.size() <= 12 && (data.testimonials.size() == 0 || data.testimonials[0] is map) &&
+        data.githubEvidence is list && data.githubEvidence.size() <= 20 && (data.githubEvidence.size() == 0 || data.githubEvidence[0] is map) &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidTailoredPortfolio(data) {
       return data.keys().hasAll([
           'ownerId', 'basePortfolioId', 'slug', 'published', 'approved',
@@ -135,7 +201,8 @@ service cloud.firestore {
           'template', 'accent', 'fullName', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'ownerId', 'basePortfolioId', 'slug', 'published', 'publishedAt', 'approved', 'approvedAt',
+          'ownerId', 'basePortfolioId', 'slug', 'published', 'publishedAt', 'publishedRevisionAt',
+          'hasUnpublishedChanges', 'approved', 'approvedAt',
           'opportunityTitle', 'requirementExcerpt', 'matchPercentage', 'evidenceBackedCount', 'totalRequiredSkills',
           'matchedSkillNames', 'missingSkillNames', 'recommendations',
           'template', 'accent', 'fullName', 'headline', 'tagline', 'bio', 'location', 'availability', 'avatarUrl',
@@ -151,6 +218,8 @@ service cloud.firestore {
         data.approved is bool &&
         (!data.published || data.approved == true) &&
         (!('publishedAt' in data) || data.publishedAt == null || data.publishedAt is timestamp) &&
+        (!('publishedRevisionAt' in data) || data.publishedRevisionAt == null || data.publishedRevisionAt is timestamp || (data.publishedRevisionAt is string && data.publishedRevisionAt.size() <= 64)) &&
+        (!('hasUnpublishedChanges' in data) || data.hasUnpublishedChanges is bool) &&
         (!('approvedAt' in data) || data.approvedAt == null || data.approvedAt is timestamp) &&
         data.opportunityTitle is string && data.opportunityTitle.size() >= 1 && data.opportunityTitle.size() <= 120 &&
         (!('requirementExcerpt' in data) || (data.requirementExcerpt is string && data.requirementExcerpt.size() <= 400)) &&
@@ -160,7 +229,7 @@ service cloud.firestore {
         (!('matchedSkillNames' in data) || (data.matchedSkillNames is list && data.matchedSkillNames.size() <= 25 && (data.matchedSkillNames.size() == 0 || (data.matchedSkillNames[0] is string && data.matchedSkillNames[0].size() <= 80)))) &&
         (!('missingSkillNames' in data) || (data.missingSkillNames is list && data.missingSkillNames.size() <= 25 && (data.missingSkillNames.size() == 0 || (data.missingSkillNames[0] is string && data.missingSkillNames[0].size() <= 80)))) &&
         (!('recommendations' in data) || (data.recommendations is list && data.recommendations.size() <= 10 && (data.recommendations.size() == 0 || (data.recommendations[0] is string && data.recommendations[0].size() <= 240)))) &&
-        data.template in ['editorial', 'noir'] &&
+        data.template in ['editorial', 'noir', 'minimal', 'terminal'] &&
         data.accent in ['cobalt', 'emerald', 'amber', 'crimson'] &&
         data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 80 &&
         (!('headline' in data) || (data.headline is string && data.headline.size() <= 120)) &&
@@ -367,38 +436,61 @@ service cloud.firestore {
         data.createdAt == request.time;
     }
 
-    function isParentPortfolioReadable(userId) {
-      return isOwner(userId) || (
-        exists(/databases/$(database)/documents/portfolios/$(userId)) &&
-        get(/databases/$(database)/documents/portfolios/$(userId)).data.published == true
-      );
+    function isValidClientInquiry(data, userId) {
+      return data.keys().hasAll([
+          'portfolioOwnerId', 'portfolioSlug', 'senderName', 'senderEmail', 'message', 'status', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'portfolioOwnerId', 'portfolioSlug', 'portfolioTitle',
+          'senderName', 'senderEmail', 'companyOrRole', 'projectScope', 'budgetOrTimeline',
+          'message', 'status', 'createdAt'
+        ]) &&
+        data.portfolioOwnerId == userId &&
+        isValidSlug(data.portfolioSlug) &&
+        (!('portfolioTitle' in data) || (data.portfolioTitle is string && data.portfolioTitle.size() <= 120)) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+        data.senderEmail is string && data.senderEmail.size() >= 3 && data.senderEmail.size() <= 120 && data.senderEmail.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+        (!('companyOrRole' in data) || (data.companyOrRole is string && data.companyOrRole.size() <= 100)) &&
+        (!('projectScope' in data) || (data.projectScope is string && data.projectScope.size() <= 140)) &&
+        (!('budgetOrTimeline' in data) || (data.budgetOrTimeline is string && data.budgetOrTimeline.size() <= 100)) &&
+        data.message is string && data.message.size() >= 5 && data.message.size() <= 2000 &&
+        data.status == 'new' &&
+        data.createdAt == request.time;
+    }
+
+    function isValidClientInquiryStatusUpdate(data, prev, userId) {
+      return data.keys().hasAll([
+          'portfolioOwnerId', 'portfolioSlug', 'senderName', 'senderEmail', 'message', 'status', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'portfolioOwnerId', 'portfolioSlug', 'portfolioTitle',
+          'senderName', 'senderEmail', 'companyOrRole', 'projectScope', 'budgetOrTimeline',
+          'message', 'status', 'createdAt'
+        ]) &&
+        data.portfolioOwnerId == userId &&
+        data.portfolioOwnerId == prev.portfolioOwnerId &&
+        data.createdAt == prev.createdAt &&
+        data.status in ['new', 'read', 'archived'] &&
+        data.diff(prev).affectedKeys().hasOnly(['status']);
+    }
+
+    function isValidMediaAsset(data, userId) {
+      return data.keys().hasAll(['ownerId', 'mimeType', 'dataBase64', 'sizeBytes', 'isPublic', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'mimeType', 'dataBase64', 'sizeBytes', 'isPublic', 'createdAt', 'updatedAt']) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.mimeType in ['image/jpeg', 'image/webp', 'image/png'] &&
+        data.dataBase64 is string && data.dataBase64.size() >= 8 && data.dataBase64.size() <= 280000 &&
+        data.sizeBytes is number && data.sizeBytes >= 1 && data.sizeBytes <= 210000 &&
+        data.isPublic is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
     }
 
     function isTailoredPortfolioOwner(tailoredId) {
       return isSignedIn() &&
         exists(/databases/$(database)/documents/tailoredPortfolios/$(tailoredId)) &&
         get(/databases/$(database)/documents/tailoredPortfolios/$(tailoredId)).data.ownerId == request.auth.uid;
-    }
-
-    function isTailoredPortfolioReadable(tailoredId) {
-      return isTailoredPortfolioOwner(tailoredId) || (
-        exists(/databases/$(database)/documents/tailoredPortfolios/$(tailoredId)) &&
-        get(/databases/$(database)/documents/tailoredPortfolios/$(tailoredId)).data.published == true
-      );
-    }
-
-    function isAnalyticsTargetPublished(userId, eventData) {
-      return (
-        eventData.tailoredId == '' &&
-        exists(/databases/$(database)/documents/portfolios/$(userId)) &&
-        get(/databases/$(database)/documents/portfolios/$(userId)).data.published == true
-      ) || (
-        eventData.tailoredId != '' &&
-        isValidId(eventData.tailoredId) &&
-        exists(/databases/$(database)/documents/tailoredPortfolios/$(eventData.tailoredId)) &&
-        get(/databases/$(database)/documents/tailoredPortfolios/$(eventData.tailoredId)).data.ownerId == userId &&
-        get(/databases/$(database)/documents/tailoredPortfolios/$(eventData.tailoredId)).data.published == true
-      );
     }
 
     // --- Collection Match Blocks ---
@@ -476,10 +568,48 @@ service cloud.firestore {
         existing().ownerId == request.auth.uid;
     }
 
-    // 3. Portfolios Root Document
+    // 3. Explicitly Published Public Snapshots (Isolated from private owner drafts & client briefs)
+    match /publishedPortfolios/{slug} {
+      allow get: if isValidSlug(slug) &&
+        (
+          (resource != null && resource.data.published == true && resource.data.approved == true) ||
+          (resource != null && isSignedIn() && resource.data.ownerId == request.auth.uid)
+        );
+      allow list: if (resource.data.published == true && resource.data.approved == true) ||
+        (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidSlug(slug) &&
+        isVerified() &&
+        isValidPublishedSnapshot(incoming(), slug) &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/slugs/$(slug)) &&
+        getAfter(/databases/$(database)/documents/slugs/$(slug)).data.ownerId == request.auth.uid &&
+        getAfter(/databases/$(database)/documents/slugs/$(slug)).data.published == true;
+      allow update: if isValidSlug(slug) &&
+        isVerified() &&
+        existing().ownerId == request.auth.uid &&
+        isValidPublishedSnapshot(incoming(), slug) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/slugs/$(slug)) &&
+        getAfter(/databases/$(database)/documents/slugs/$(slug)).data.ownerId == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'portfolioId', 'targetType', 'published', 'approved', 'publishedAt',
+          'opportunityTitle', 'matchPercentage', 'evidenceBackedCount', 'totalRequiredSkills',
+          'template', 'accent', 'fullName', 'headline', 'tagline', 'bio', 'location', 'availability', 'avatarUrl',
+          'experienceYears', 'completedProjectsLabel', 'educationOrFocus',
+          'contactEmail', 'contactWebsite', 'contactGithub', 'contactLinkedin',
+          'contactDribbble', 'contactTwitter', 'contactBookingUrl', 'contactCtaLabel',
+          'skills', 'projects', 'testimonials', 'githubEvidence', 'updatedAt'
+        ]);
+      allow delete: if isValidSlug(slug) &&
+        isVerified() &&
+        existing().ownerId == request.auth.uid;
+    }
+
+    // 4. Private Draft Portfolios Root Document (Owner-Only — public visitors read /publishedPortfolios/{slug})
     match /portfolios/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || (resource != null && resource.data.published == true));
-      allow list: if resource.data.published == true || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
       allow create: if isValidId(userId) &&
         isVerifiedOwner(userId) &&
         isValidPortfolio(incoming(), userId) &&
@@ -497,21 +627,22 @@ service cloud.firestore {
         getAfter(/databases/$(database)/documents/slugs/$(incoming().slug)).data.ownerId == userId &&
         (
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'slug', 'published', 'publishedAt', 'template', 'accent',
+            'slug', 'published', 'publishedAt', 'publishedRevisionAt', 'hasUnpublishedChanges',
+            'template', 'accent',
             'fullName', 'headline', 'tagline', 'bio', 'location', 'availability', 'avatarUrl',
             'experienceYears', 'completedProjectsLabel', 'educationOrFocus',
             'contactEmail', 'contactWebsite', 'contactGithub', 'contactLinkedin',
             'contactDribbble', 'contactTwitter', 'contactBookingUrl', 'contactCtaLabel',
             'updatedAt'
           ]) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['published', 'publishedAt', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['published', 'publishedAt', 'publishedRevisionAt', 'hasUnpublishedChanges', 'updatedAt'])
         );
       allow delete: if isValidId(userId) && isVerifiedOwner(userId);
 
-      // 4. Skills Subcollection
+      // Skills Subcollection (Owner-Only draft records)
       match /skills/{skillId} {
-        allow get: if isValidId(userId) && isValidId(skillId) && isParentPortfolioReadable(userId);
-        allow list: if isValidId(userId) && isParentPortfolioReadable(userId);
+        allow get: if isValidId(userId) && isValidId(skillId) && isOwner(userId);
+        allow list: if isOwner(userId);
         allow create: if isValidId(userId) && isValidId(skillId) &&
           isVerifiedOwner(userId) &&
           isValidSkill(incoming(), userId) &&
@@ -528,10 +659,10 @@ service cloud.firestore {
         allow delete: if isValidId(userId) && isValidId(skillId) && isVerifiedOwner(userId);
       }
 
-      // 5. Projects Subcollection
+      // Projects Subcollection (Owner-Only draft records)
       match /projects/{projectId} {
-        allow get: if isValidId(userId) && isValidId(projectId) && isParentPortfolioReadable(userId);
-        allow list: if isValidId(userId) && isParentPortfolioReadable(userId);
+        allow get: if isValidId(userId) && isValidId(projectId) && isOwner(userId);
+        allow list: if isOwner(userId);
         allow create: if isValidId(userId) && isValidId(projectId) &&
           isVerifiedOwner(userId) &&
           isValidProject(incoming(), userId) &&
@@ -552,10 +683,10 @@ service cloud.firestore {
         allow delete: if isValidId(userId) && isValidId(projectId) && isVerifiedOwner(userId);
       }
 
-      // 6. Testimonials Subcollection
+      // Testimonials Subcollection (Owner-Only draft records)
       match /testimonials/{testimonialId} {
-        allow get: if isValidId(userId) && isValidId(testimonialId) && isParentPortfolioReadable(userId);
-        allow list: if isValidId(userId) && isParentPortfolioReadable(userId);
+        allow get: if isValidId(userId) && isValidId(testimonialId) && isOwner(userId);
+        allow list: if isOwner(userId);
         allow create: if isValidId(userId) && isValidId(testimonialId) &&
           isVerifiedOwner(userId) &&
           isValidTestimonial(incoming(), userId) &&
@@ -574,10 +705,10 @@ service cloud.firestore {
         allow delete: if isValidId(userId) && isValidId(testimonialId) && isVerifiedOwner(userId);
       }
 
-      // 7. GitHub Evidence Subcollection
+      // GitHub Evidence Subcollection (Owner-Only draft records)
       match /githubEvidence/{evidenceId} {
-        allow get: if isValidId(userId) && isValidId(evidenceId) && isParentPortfolioReadable(userId);
-        allow list: if isValidId(userId) && isParentPortfolioReadable(userId);
+        allow get: if isValidId(userId) && isValidId(evidenceId) && isOwner(userId);
+        allow list: if isOwner(userId);
         allow create: if isValidId(userId) && isValidId(evidenceId) &&
           isVerifiedOwner(userId) &&
           isValidGithubEvidence(incoming(), userId) &&
@@ -600,10 +731,10 @@ service cloud.firestore {
         allow delete: if isValidId(userId) && isValidId(evidenceId) && isVerifiedOwner(userId);
       }
 
-      // 8. Private Opportunity Lab Analyses (Owner-only)
+      // Private Opportunity Lab Analyses (Owner-Only)
       match /opportunities/{opportunityId} {
         allow get: if isValidId(userId) && isValidId(opportunityId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId);
+        allow list: if isOwner(userId);
         allow create: if isValidId(userId) && isValidId(opportunityId) &&
           isVerifiedOwner(userId) &&
           isValidOpportunityAnalysis(incoming(), userId) &&
@@ -621,21 +752,53 @@ service cloud.firestore {
         allow delete: if isValidId(userId) && isValidId(opportunityId) && isVerifiedOwner(userId);
       }
 
-      // 9. Public Client Engagement Events (Append-only on published portfolios; Owner-readable only)
+      // Public Client Engagement Events (Gated strictly against active /publishedPortfolios/{slug}; Owner-readable only)
       match /analyticsEvents/{eventId} {
         allow get: if isValidId(userId) && isValidId(eventId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId);
+        allow list: if isOwner(userId);
         allow create: if isValidId(userId) && isValidId(eventId) &&
           isValidAnalyticsEvent(incoming(), userId) &&
-          isAnalyticsTargetPublished(userId, incoming());
+          isPublishedSnapshotActive(userId, incoming().portfolioSlug);
         allow update, delete: if false;
+      }
+
+      // Client Inquiries Inbox (Append-only on active /publishedPortfolios/{slug}; Owner-only read/manage)
+      match /inquiries/{inquiryId} {
+        allow get: if isValidId(userId) && isValidId(inquiryId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(inquiryId) &&
+          isValidClientInquiry(incoming(), userId) &&
+          isPublishedSnapshotActive(userId, incoming().portfolioSlug);
+        allow update: if isValidId(userId) && isValidId(inquiryId) &&
+          isVerifiedOwner(userId) &&
+          isValidClientInquiryStatusUpdate(incoming(), existing(), userId);
+        allow delete: if isValidId(userId) && isValidId(inquiryId) && isVerifiedOwner(userId);
+      }
+
+      // Owner-uploaded Media Assets (Served by exact assetId; listing forbidden)
+      match /mediaAssets/{assetId} {
+        allow get: if isValidId(userId) && isValidId(assetId) && (isOwner(userId) || (resource != null && resource.data.isPublic == true));
+        allow list: if false;
+        allow create: if isValidId(userId) && isValidId(assetId) &&
+          isVerifiedOwner(userId) &&
+          isValidMediaAsset(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(assetId) &&
+          isVerifiedOwner(userId) &&
+          isValidMediaAsset(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['isPublic', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(assetId) && isVerifiedOwner(userId);
       }
     }
 
-    // 10. Opportunity-Adaptive Tailored Portfolios (Requires owner approval before publishing)
+    // 5. Private Tailored Portfolios Workspace (Strictly Owner-Only — public viewers read /publishedPortfolios/{slug})
     match /tailoredPortfolios/{tailoredId} {
-      allow get: if isValidId(tailoredId) && ((isSignedIn() && resource != null && resource.data.ownerId == request.auth.uid) || (resource != null && resource.data.published == true));
-      allow list: if resource.data.published == true || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow get: if isValidId(tailoredId) && isSignedIn() && resource != null && resource.data.ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
       allow create: if isValidId(tailoredId) &&
         isVerified() &&
         isValidTailoredPortfolio(incoming()) &&
@@ -657,7 +820,7 @@ service cloud.firestore {
         getAfter(/databases/$(database)/documents/slugs/$(incoming().slug)).data.portfolioId == tailoredId &&
         (
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'slug', 'published', 'publishedAt', 'approved', 'approvedAt',
+            'slug', 'published', 'publishedAt', 'publishedRevisionAt', 'hasUnpublishedChanges', 'approved', 'approvedAt',
             'opportunityTitle', 'requirementExcerpt', 'template', 'accent',
             'fullName', 'headline', 'tagline', 'bio', 'location', 'availability', 'avatarUrl',
             'experienceYears', 'completedProjectsLabel', 'educationOrFocus',
@@ -665,15 +828,15 @@ service cloud.firestore {
             'contactDribbble', 'contactTwitter', 'contactBookingUrl', 'contactCtaLabel',
             'updatedAt'
           ]) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['approved', 'approvedAt', 'published', 'publishedAt', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['approved', 'approvedAt', 'published', 'publishedAt', 'publishedRevisionAt', 'hasUnpublishedChanges', 'updatedAt'])
         );
       allow delete: if isValidId(tailoredId) &&
         isVerified() &&
         existing().ownerId == request.auth.uid;
 
       match /skills/{skillId} {
-        allow get: if isValidId(tailoredId) && isValidId(skillId) && isTailoredPortfolioReadable(tailoredId);
-        allow list: if isValidId(tailoredId) && isTailoredPortfolioReadable(tailoredId);
+        allow get: if isValidId(tailoredId) && isValidId(skillId) && isTailoredPortfolioOwner(tailoredId);
+        allow list: if isTailoredPortfolioOwner(tailoredId);
         allow create: if isValidId(tailoredId) && isValidId(skillId) &&
           isVerified() &&
           isTailoredPortfolioOwner(tailoredId) &&
@@ -692,8 +855,8 @@ service cloud.firestore {
       }
 
       match /projects/{projectId} {
-        allow get: if isValidId(tailoredId) && isValidId(projectId) && isTailoredPortfolioReadable(tailoredId);
-        allow list: if isValidId(tailoredId) && isTailoredPortfolioReadable(tailoredId);
+        allow get: if isValidId(tailoredId) && isValidId(projectId) && isTailoredPortfolioOwner(tailoredId);
+        allow list: if isTailoredPortfolioOwner(tailoredId);
         allow create: if isValidId(tailoredId) && isValidId(projectId) &&
           isVerified() &&
           isTailoredPortfolioOwner(tailoredId) &&
@@ -716,8 +879,8 @@ service cloud.firestore {
       }
 
       match /testimonials/{testimonialId} {
-        allow get: if isValidId(tailoredId) && isValidId(testimonialId) && isTailoredPortfolioReadable(tailoredId);
-        allow list: if isValidId(tailoredId) && isTailoredPortfolioReadable(tailoredId);
+        allow get: if isValidId(tailoredId) && isValidId(testimonialId) && isTailoredPortfolioOwner(tailoredId);
+        allow list: if isTailoredPortfolioOwner(tailoredId);
         allow create: if isValidId(tailoredId) && isValidId(testimonialId) &&
           isVerified() &&
           isTailoredPortfolioOwner(tailoredId) &&
@@ -738,8 +901,8 @@ service cloud.firestore {
       }
 
       match /githubEvidence/{evidenceId} {
-        allow get: if isValidId(tailoredId) && isValidId(evidenceId) && isTailoredPortfolioReadable(tailoredId);
-        allow list: if isValidId(tailoredId) && isTailoredPortfolioReadable(tailoredId);
+        allow get: if isValidId(tailoredId) && isValidId(evidenceId) && isTailoredPortfolioOwner(tailoredId);
+        allow list: if isTailoredPortfolioOwner(tailoredId);
         allow create: if isValidId(tailoredId) && isValidId(evidenceId) &&
           isVerified() &&
           isTailoredPortfolioOwner(tailoredId) &&

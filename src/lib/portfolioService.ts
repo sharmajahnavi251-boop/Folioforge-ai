@@ -27,6 +27,8 @@ import {
   sanitizeExternalUrl,
   type AnalyticsEventRecord,
   type AnalyticsEventType,
+  type ClientInquiryRecord,
+  type ClientInquiryStatus,
   type GitHubRepoEvidence,
   type OpportunityMatchAnalysis,
   type OpportunitySavedRecord,
@@ -59,6 +61,10 @@ function canonicalGithubRepoUrl(raw: string): string {
   return cleaned.slice(0, 500);
 }
 
+function normalizeTemplate(raw: unknown): PortfolioTemplate {
+  return raw === 'noir' || raw === 'minimal' || raw === 'terminal' ? raw : 'editorial';
+}
+
 function mapDocToPortfolio(
   id: string,
   root: Record<string, unknown>,
@@ -67,7 +73,7 @@ function mapDocToPortfolio(
   testimonials: PortfolioTestimonial[],
   githubEvidence: GitHubRepoEvidence[],
 ): PortfolioData {
-  const template: PortfolioTemplate = root.template === 'noir' ? 'noir' : 'editorial';
+  const template = normalizeTemplate(root.template);
   const accents: PortfolioAccent[] = ['cobalt', 'emerald', 'amber', 'crimson'];
   const accent: PortfolioAccent = accents.includes(root.accent as PortfolioAccent)
     ? (root.accent as PortfolioAccent)
@@ -79,6 +85,8 @@ function mapDocToPortfolio(
     slug: String(root.slug || ''),
     published: Boolean(root.published),
     publishedAt: root.publishedAt ? tsToIso(root.publishedAt) : null,
+    publishedRevisionAt: root.publishedRevisionAt ? tsToIso(root.publishedRevisionAt) : null,
+    hasUnpublishedChanges: Boolean(root.hasUnpublishedChanges),
     updatedAt: tsToIso(root.updatedAt),
     template,
     accent,
@@ -376,6 +384,8 @@ function buildPortfolioRootPayload(
   createdAtValue: unknown,
   publishedOverride?: boolean,
   publishedAtOverride?: unknown,
+  publishedRevisionAtOverride?: unknown,
+  hasUnpublishedChangesOverride?: boolean,
 ) {
   const isPublished = publishedOverride ?? portfolio.published;
   return {
@@ -388,7 +398,15 @@ function buildPortfolioRootPayload(
         : portfolio.publishedAt
           ? Timestamp.fromDate(new Date(portfolio.publishedAt))
           : null,
-    template: portfolio.template === 'noir' ? 'noir' : 'editorial',
+    publishedRevisionAt:
+      publishedRevisionAtOverride !== undefined
+        ? publishedRevisionAtOverride
+        : portfolio.publishedRevisionAt
+          ? Timestamp.fromDate(new Date(portfolio.publishedRevisionAt))
+          : null,
+    hasUnpublishedChanges:
+      hasUnpublishedChangesOverride !== undefined ? hasUnpublishedChangesOverride : isPublished,
+    template: normalizeTemplate(portfolio.template),
     accent: ['cobalt', 'emerald', 'amber', 'crimson'].includes(portfolio.accent)
       ? portfolio.accent
       : 'cobalt',
@@ -409,10 +427,141 @@ function buildPortfolioRootPayload(
     contactDribbble: sanitizeExternalUrl(portfolio.contact.dribbble),
     contactTwitter: sanitizeExternalUrl(portfolio.contact.twitter),
     contactBookingUrl: sanitizeExternalUrl(portfolio.contact.bookingUrl),
-    contactCtaLabel: clampStr(portfolio.contact.ctaLabel, 60) || 'Start a Conversation',
+    contactCtaLabel: clampStr(portfolio.contact.ctaLabel, 60) || 'Send an Inquiry',
     createdAt: createdAtValue,
     updatedAt: serverTimestamp(),
   };
+}
+
+function buildPublishedSnapshotPayload(params: {
+  uid: string;
+  portfolioId: string;
+  cleanSlug: string;
+  targetType: 'primary' | 'tailored';
+  publishedAtVal: unknown;
+  portfolio: PortfolioData;
+  opportunityTitle?: string;
+  matchPercentage?: number;
+  evidenceBackedCount?: number;
+  totalRequiredSkills?: number;
+}) {
+  const norm = normalizePortfolioRelationships(params.portfolio);
+  const payload: Record<string, unknown> = {
+    slug: params.cleanSlug,
+    ownerId: params.uid,
+    portfolioId: params.portfolioId,
+    targetType: params.targetType,
+    published: true,
+    approved: true,
+    publishedAt: params.publishedAtVal,
+    template: normalizeTemplate(norm.template),
+    accent: ['cobalt', 'emerald', 'amber', 'crimson'].includes(norm.accent)
+      ? norm.accent
+      : 'cobalt',
+    fullName: clampStr(norm.profile.fullName, 80) || 'Creator',
+    headline: clampStr(norm.profile.headline, 120),
+    tagline: clampStr(norm.profile.tagline, 240),
+    bio: clampStr(norm.profile.bio, 1500),
+    location: clampStr(norm.profile.location, 80),
+    availability: clampStr(norm.profile.availability, 80),
+    avatarUrl: sanitizeExternalUrl(norm.profile.avatarUrl),
+    experienceYears: clampStr(norm.profile.experienceYears, 40),
+    completedProjectsLabel: clampStr(norm.profile.completedProjectsLabel, 60),
+    educationOrFocus: clampStr(norm.profile.educationOrFocus, 140),
+    contactEmail: clampStr(norm.contact.email, 120),
+    contactWebsite: sanitizeExternalUrl(norm.contact.website),
+    contactGithub: sanitizeExternalUrl(norm.contact.github),
+    contactLinkedin: sanitizeExternalUrl(norm.contact.linkedin),
+    contactDribbble: sanitizeExternalUrl(norm.contact.dribbble),
+    contactTwitter: sanitizeExternalUrl(norm.contact.twitter),
+    contactBookingUrl: sanitizeExternalUrl(norm.contact.bookingUrl),
+    contactCtaLabel: clampStr(norm.contact.ctaLabel, 60) || 'Send an Inquiry',
+    skills: norm.skills.slice(0, 40).map((s, idx) => ({
+      id: sanitizeId(s.id, 'skill', idx),
+      name: clampStr(s.name, 60),
+      category: clampStr(s.category, 50) || 'General',
+      proficiency:
+        s.proficiency === 'Core' || s.proficiency === 'Advanced' || s.proficiency === 'Working'
+          ? s.proficiency
+          : 'Core',
+      years: clampStr(s.years, 24),
+    })),
+    projects: norm.projects.slice(0, 24).map((p, idx) => ({
+      id: sanitizeId(p.id, 'project', idx),
+      title: clampStr(p.title, 100),
+      role: clampStr(p.role, 80),
+      year: clampStr(p.year, 20),
+      category: clampStr(p.category, 50),
+      summary: clampStr(p.summary, 1200),
+      outcome: clampStr(p.outcome, 300),
+      technologies: (p.technologies || []).map((t) => clampStr(t, 40)).filter(Boolean).slice(0, 12),
+      skillIds: (p.skillIds || []).map((sid) => sanitizeId(sid, 'skill', 0)).slice(0, 25),
+      liveUrl: sanitizeExternalUrl(p.liveUrl),
+      repoUrl: sanitizeExternalUrl(p.repoUrl),
+      coverImage: sanitizeExternalUrl(p.coverImage),
+      evidenceImages: (p.evidenceImages || [])
+        .map((img) => sanitizeExternalUrl(img))
+        .filter(Boolean)
+        .slice(0, 4),
+      featured: Boolean(p.featured),
+    })),
+    testimonials: norm.testimonials.slice(0, 12).map((t, idx) => ({
+      id: sanitizeId(t.id, 'testimonial', idx),
+      quote: clampStr(t.quote, 600),
+      author: clampStr(t.author, 80),
+      role: clampStr(t.role, 80),
+      organization: clampStr(t.organization, 80),
+    })),
+    githubEvidence: (norm.githubEvidence || []).slice(0, 20).map((ev, idx) => ({
+      id: sanitizeId(ev.id, 'gh', idx),
+      projectId: ev.projectId ? clampStr(sanitizeId(ev.projectId, 'project', 0), 64) : '',
+      repoFullName: clampStr(ev.repoFullName, 140),
+      repoUrl: canonicalGithubRepoUrl(ev.repoUrl),
+      description: clampStr(ev.description, 500),
+      defaultBranch: clampStr(ev.defaultBranch, 60) || 'main',
+      licenseName: clampStr(ev.licenseName, 60),
+      stars: Math.max(0, Math.round(Number(ev.stars) || 0)),
+      forks: Math.max(0, Math.round(Number(ev.forks) || 0)),
+      openIssues: Math.max(0, Math.round(Number(ev.openIssues) || 0)),
+      recentCommitCount: Math.max(0, Math.round(Number(ev.recentCommitCount) || 0)),
+      totalCommits: Math.max(0, Math.round(Number(ev.totalCommits) || 0)),
+      contributorCount: Math.max(0, Math.round(Number(ev.contributorCount) || 0)),
+      hasReadme: Boolean(ev.hasReadme),
+      lastUpdatedAt: clampStr(ev.lastUpdatedAt, 64),
+      fetchedAt: clampStr(ev.fetchedAt, 64),
+      languages: (ev.languages || []).slice(0, 12).map((l) => ({
+        name: clampStr(l.name, 60) || 'Other',
+        bytes: Math.max(0, Math.round(Number(l.bytes) || 0)),
+        percentage: Math.max(0, Math.min(100, Number(l.percentage) || 0)),
+      })),
+      topics: (ev.topics || []).map((t) => clampStr(t, 60)).filter(Boolean).slice(0, 15),
+      topContributors: (ev.topContributors || []).slice(0, 8).map((c) => ({
+        login: clampStr(c.login, 80) || 'contributor',
+        avatarUrl: sanitizeExternalUrl(c.avatarUrl),
+        contributions: Math.max(0, Math.round(Number(c.contributions) || 0)),
+        htmlUrl: sanitizeExternalUrl(c.htmlUrl),
+      })),
+      matchedSkillIds: (ev.matchedSkillIds || [])
+        .map((sid) => sanitizeId(sid, 'skill', 0))
+        .slice(0, 25),
+    })),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (params.targetType === 'tailored') {
+    payload.opportunityTitle = clampStr(params.opportunityTitle, 120) || 'Tailored Opportunity';
+    payload.matchPercentage = Math.max(0, Math.min(100, Math.round(params.matchPercentage || 0)));
+    payload.evidenceBackedCount = Math.max(
+      0,
+      Math.min(50, Math.round(params.evidenceBackedCount || 0)),
+    );
+    payload.totalRequiredSkills = Math.max(
+      0,
+      Math.min(50, Math.round(params.totalRequiredSkills || 0)),
+    );
+  }
+
+  return payload;
 }
 
 async function syncSubcollections(uid: string, rawPortfolio: PortfolioData): Promise<void> {
@@ -726,6 +875,8 @@ export async function savePortfolioWithTransaction(
     // non-fatal precheck
   }
 
+  let movedPublishedSlug = false;
+
   try {
     await runTransaction(db, async (tx) => {
       const portfolioSnap = await tx.get(portfolioRef);
@@ -736,11 +887,23 @@ export async function savePortfolioWithTransaction(
       }
 
       const oldSlug = portfolioSnap.exists() ? String(portfolioSnap.data().slug || '') : '';
+      const existingPublished = portfolioSnap.exists()
+        ? Boolean(portfolioSnap.data().published)
+        : false;
+
       if (oldSlug && oldSlug !== cleanSlug) {
         const oldSlugRef = doc(db, 'slugs', oldSlug);
         const oldSlugSnap = await tx.get(oldSlugRef);
         if (oldSlugSnap.exists() && oldSlugSnap.data().ownerId === uid) {
           tx.delete(oldSlugRef);
+        }
+        if (existingPublished) {
+          const oldPublishedRef = doc(db, 'publishedPortfolios', oldSlug);
+          const oldPublishedSnap = await tx.get(oldPublishedRef);
+          if (oldPublishedSnap.exists() && oldPublishedSnap.data().ownerId === uid) {
+            tx.delete(oldPublishedRef);
+            movedPublishedSlug = true;
+          }
         }
       }
 
@@ -748,13 +911,13 @@ export async function savePortfolioWithTransaction(
         portfolioSnap.exists() && portfolioSnap.data().createdAt instanceof Timestamp
           ? portfolioSnap.data().createdAt
           : serverTimestamp();
-      const existingPublished = portfolioSnap.exists()
-        ? Boolean(portfolioSnap.data().published)
-        : false;
       const existingPublishedAt =
         portfolioSnap.exists() && portfolioSnap.data().publishedAt instanceof Timestamp
           ? portfolioSnap.data().publishedAt
           : null;
+      const existingPublishedRevisionAt = portfolioSnap.exists()
+        ? portfolioSnap.data().publishedRevisionAt ?? null
+        : null;
 
       if (newSlugSnap.exists()) {
         tx.update(newSlugRef, {
@@ -781,6 +944,8 @@ export async function savePortfolioWithTransaction(
           createdAtValue,
           existingPublished,
           existingPublishedAt,
+          existingPublishedRevisionAt,
+          existingPublished,
         ),
       );
     });
@@ -794,6 +959,11 @@ export async function savePortfolioWithTransaction(
   }
 
   await syncSubcollections(uid, portfolio);
+
+  if (movedPublishedSlug) {
+    return setPortfolioPublishedTransaction(uid, cleanSlug, true);
+  }
+
   const reloaded = await fetchOwnerPortfolio(uid);
   if (!reloaded) {
     throw new Error('Unable to reload saved portfolio.');
@@ -813,6 +983,13 @@ export async function setPortfolioPublishedTransaction(
 
   const portfolioRef = doc(db, 'portfolios', uid);
   const slugRef = doc(db, 'slugs', cleanSlug);
+  const publishedRef = doc(db, 'publishedPortfolios', cleanSlug);
+
+  // Hydrate full owner draft & subcollections before transaction when publishing frozen snapshot
+  const hydratedDraft = published ? await fetchOwnerPortfolio(uid) : null;
+  if (published && !hydratedDraft) {
+    throw new Error('Save your portfolio draft first before publishing.');
+  }
 
   try {
     await runTransaction(db, async (tx) => {
@@ -822,6 +999,10 @@ export async function setPortfolioPublishedTransaction(
       }
       const slugSnap = await tx.get(slugRef);
       if (!slugSnap.exists() || slugSnap.data().ownerId !== uid) {
+        throw new Error('SLUG_TAKEN');
+      }
+      const publishedSnap = await tx.get(publishedRef);
+      if (publishedSnap.exists() && publishedSnap.data().ownerId !== uid) {
         throw new Error('SLUG_TAKEN');
       }
 
@@ -838,8 +1019,26 @@ export async function setPortfolioPublishedTransaction(
       tx.update(portfolioRef, {
         published,
         publishedAt: nextPublishedAt,
+        publishedRevisionAt: published ? serverTimestamp() : currentData.publishedRevisionAt ?? null,
+        hasUnpublishedChanges: false,
         updatedAt: serverTimestamp(),
       });
+
+      if (published && hydratedDraft) {
+        tx.set(
+          publishedRef,
+          buildPublishedSnapshotPayload({
+            uid,
+            portfolioId: uid,
+            cleanSlug,
+            targetType: 'primary',
+            publishedAtVal: nextPublishedAt,
+            portfolio: { ...hydratedDraft, slug: cleanSlug, published: true },
+          }),
+        );
+      } else if (!published && publishedSnap.exists() && publishedSnap.data().ownerId === uid) {
+        tx.delete(publishedRef);
+      }
     });
   } catch (err) {
     if (err instanceof Error && err.message === 'PORTFOLIO_NOT_FOUND') {
@@ -856,6 +1055,13 @@ export async function setPortfolioPublishedTransaction(
     throw new Error('Unable to verify updated publish status.');
   }
   return reloaded;
+}
+
+export async function publishUpdatedSnapshotTransaction(
+  uid: string,
+  slug: string,
+): Promise<PortfolioData> {
+  return setPortfolioPublishedTransaction(uid, slug, true);
 }
 
 export async function checkSlugAvailability(
@@ -915,6 +1121,130 @@ export interface PublicPortfolioLookupResult {
   };
 }
 
+function mapSnapshotDocToPublicLookup(
+  slug: string,
+  snap: Record<string, unknown>,
+): PublicPortfolioLookupResult | null {
+  if (snap.published !== true || snap.approved !== true) {
+    return null;
+  }
+
+  const toSkill = (item: Record<string, unknown>, idx: number): PortfolioSkill => {
+    const prof = item.proficiency;
+    const proficiency: SkillProficiency =
+      prof === 'Core' || prof === 'Advanced' || prof === 'Working' ? prof : 'Core';
+    return {
+      id: String(item.id || `sk-${idx + 1}`),
+      name: String(item.name || ''),
+      category: String(item.category || 'General'),
+      proficiency,
+      years: item.years ? String(item.years) : '',
+    };
+  };
+
+  const toProject = (item: Record<string, unknown>, idx: number): PortfolioProject => ({
+    id: String(item.id || `prj-${idx + 1}`),
+    title: String(item.title || ''),
+    role: String(item.role || ''),
+    year: String(item.year || ''),
+    category: String(item.category || ''),
+    summary: String(item.summary || ''),
+    outcome: String(item.outcome || ''),
+    technologies: Array.isArray(item.technologies) ? item.technologies.map(String) : [],
+    skillIds: Array.isArray(item.skillIds) ? item.skillIds.map(String) : [],
+    liveUrl: String(item.liveUrl || ''),
+    repoUrl: String(item.repoUrl || ''),
+    coverImage: String(item.coverImage || ''),
+    evidenceImages: Array.isArray(item.evidenceImages) ? item.evidenceImages.map(String) : [],
+    featured: Boolean(item.featured),
+  });
+
+  const toTestimonial = (item: Record<string, unknown>, idx: number): PortfolioTestimonial => ({
+    id: String(item.id || `test-${idx + 1}`),
+    quote: String(item.quote || ''),
+    author: String(item.author || ''),
+    role: String(item.role || ''),
+    organization: String(item.organization || ''),
+  });
+
+  const toGithub = (item: Record<string, unknown>, idx: number): GitHubRepoEvidence => ({
+    id: String(item.id || `gh-${idx + 1}`),
+    projectId: String(item.projectId || ''),
+    repoFullName: String(item.repoFullName || ''),
+    repoUrl: String(item.repoUrl || ''),
+    description: String(item.description || ''),
+    defaultBranch: String(item.defaultBranch || 'main'),
+    licenseName: String(item.licenseName || ''),
+    stars: Number(item.stars) || 0,
+    forks: Number(item.forks) || 0,
+    openIssues: Number(item.openIssues) || 0,
+    recentCommitCount: Number(item.recentCommitCount) || 0,
+    totalCommits: Number(item.totalCommits) || 0,
+    contributorCount: Number(item.contributorCount) || 0,
+    hasReadme: Boolean(item.hasReadme),
+    lastUpdatedAt: String(item.lastUpdatedAt || ''),
+    fetchedAt: String(item.fetchedAt || ''),
+    languages: Array.isArray(item.languages)
+      ? item.languages
+          .filter((l): l is Record<string, unknown> => Boolean(l && typeof l === 'object'))
+          .map((l) => ({
+            name: String(l.name || ''),
+            bytes: Number(l.bytes) || 0,
+            percentage: Number(l.percentage) || 0,
+          }))
+      : [],
+    topics: Array.isArray(item.topics) ? item.topics.map(String) : [],
+    topContributors: Array.isArray(item.topContributors)
+      ? item.topContributors
+          .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+          .map((c) => ({
+            login: String(c.login || ''),
+            avatarUrl: String(c.avatarUrl || ''),
+            contributions: Number(c.contributions) || 0,
+            htmlUrl: String(c.htmlUrl || ''),
+          }))
+      : [],
+    matchedSkillIds: Array.isArray(item.matchedSkillIds) ? item.matchedSkillIds.map(String) : [],
+  });
+
+  const skills = Array.isArray(snap.skills)
+    ? snap.skills.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object')).map(toSkill)
+    : [];
+  const projects = Array.isArray(snap.projects)
+    ? snap.projects.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object')).map(toProject)
+    : [];
+  const testimonials = Array.isArray(snap.testimonials)
+    ? snap.testimonials.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object')).map(toTestimonial)
+    : [];
+  const githubEvidence = Array.isArray(snap.githubEvidence)
+    ? snap.githubEvidence.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object')).map(toGithub)
+    : [];
+
+  const portfolio = mapDocToPortfolio(
+    String(snap.portfolioId || slug),
+    { ...snap, slug },
+    skills,
+    projects,
+    testimonials,
+    githubEvidence,
+  );
+  const isTailored = snap.targetType === 'tailored';
+
+  return {
+    portfolio,
+    isTailored,
+    tailoredMeta: isTailored
+      ? {
+          tailoredId: String(snap.portfolioId || slug),
+          opportunityTitle: String(snap.opportunityTitle || 'Tailored Opportunity'),
+          matchPercentage: Number(snap.matchPercentage) || 0,
+          evidenceBackedCount: Number(snap.evidenceBackedCount) || 0,
+          totalRequiredSkills: Number(snap.totalRequiredSkills) || 0,
+        }
+      : undefined,
+  };
+}
+
 export async function fetchPublicPortfolioDetailBySlug(
   rawSlug: string,
 ): Promise<PublicPortfolioLookupResult | null> {
@@ -922,76 +1252,20 @@ export async function fetchPublicPortfolioDetailBySlug(
   if (!isValidSlug(clean)) return null;
 
   try {
-    const slugSnap = await getDoc(doc(db, 'slugs', clean));
-    if (!slugSnap.exists()) {
-      if (clean === SHOWCASE_REFERENCE_PORTFOLIO.slug) {
-        return { portfolio: SHOWCASE_REFERENCE_PORTFOLIO, isTailored: false };
-      }
-      return null;
+    const snap = await getDoc(doc(db, 'publishedPortfolios', clean));
+    if (snap.exists()) {
+      return mapSnapshotDocToPublicLookup(clean, snap.data());
     }
 
-    const slugData = slugSnap.data();
-    if (slugData.published !== true) {
-      return null;
+    if (clean === SHOWCASE_REFERENCE_PORTFOLIO.slug) {
+      return { portfolio: SHOWCASE_REFERENCE_PORTFOLIO, isTailored: false };
     }
-
-    const targetType = slugData.targetType === 'tailored' ? 'tailored' : 'primary';
-    const targetId = String(slugData.portfolioId || slugData.ownerId);
-
-    if (targetType === 'tailored') {
-      const tailoredSnap = await getDoc(doc(db, 'tailoredPortfolios', targetId));
-      if (
-        !tailoredSnap.exists() ||
-        tailoredSnap.data().published !== true ||
-        tailoredSnap.data().approved !== true
-      ) {
-        return null;
-      }
-      const data = tailoredSnap.data();
-      const subs = await fetchSubcollectionsAtRoot(`tailoredPortfolios/${targetId}`);
-      const portfolio = mapDocToPortfolio(
-        tailoredSnap.id,
-        data,
-        subs.skills,
-        subs.projects,
-        subs.testimonials,
-        subs.githubEvidence,
-      );
-      return {
-        portfolio,
-        isTailored: true,
-        tailoredMeta: {
-          tailoredId: tailoredSnap.id,
-          opportunityTitle: String(data.opportunityTitle || 'Tailored Opportunity'),
-          matchPercentage: Number(data.matchPercentage) || 0,
-          evidenceBackedCount: Number(data.evidenceBackedCount) || 0,
-          totalRequiredSkills: Number(data.totalRequiredSkills) || 0,
-        },
-      };
-    }
-
-    const portfolioSnap = await getDoc(doc(db, 'portfolios', targetId));
-    if (!portfolioSnap.exists() || portfolioSnap.data().published !== true) {
-      return null;
-    }
-
-    const subs = await fetchPortfolioSubcollections(targetId);
-    return {
-      portfolio: mapDocToPortfolio(
-        portfolioSnap.id,
-        portfolioSnap.data(),
-        subs.skills,
-        subs.projects,
-        subs.testimonials,
-        subs.githubEvidence,
-      ),
-      isTailored: false,
-    };
+    return null;
   } catch (err) {
     if (clean === SHOWCASE_REFERENCE_PORTFOLIO.slug) {
       return { portfolio: SHOWCASE_REFERENCE_PORTFOLIO, isTailored: false };
     }
-    handleFirestoreError(err, OperationType.GET, `slugs/${clean}`);
+    handleFirestoreError(err, OperationType.GET, `publishedPortfolios/${clean}`);
   }
 }
 
@@ -1003,44 +1277,15 @@ export async function fetchPublicPortfolioBySlug(rawSlug: string): Promise<Portf
 export async function fetchPublishedPortfolios(maxResults = 6): Promise<PortfolioData[]> {
   try {
     const q = query(
-      collection(db, 'portfolios'),
+      collection(db, 'publishedPortfolios'),
       where('published', '==', true),
+      where('approved', '==', true),
       limit(maxResults),
     );
     const snap = await getDocs(q);
-    const results: PortfolioData[] = await Promise.all(
-      snap.docs.map(async (d) => {
-        const projectsSnap = await getDocs(
-          query(
-            collection(db, `portfolios/${d.id}/projects`),
-            orderBy('sortOrder', 'asc'),
-            limit(6),
-          ),
-        );
-        const projects: PortfolioProject[] = projectsSnap.docs.map((p) => {
-          const data = p.data();
-          return {
-            id: p.id,
-            title: String(data.title || ''),
-            role: String(data.role || ''),
-            year: String(data.year || ''),
-            category: String(data.category || ''),
-            summary: String(data.summary || ''),
-            outcome: String(data.outcome || ''),
-            technologies: Array.isArray(data.technologies) ? data.technologies.map(String) : [],
-            skillIds: Array.isArray(data.skillIds) ? data.skillIds.map(String) : [],
-            liveUrl: String(data.liveUrl || ''),
-            repoUrl: String(data.repoUrl || ''),
-            coverImage: String(data.coverImage || ''),
-            evidenceImages: Array.isArray(data.evidenceImages)
-              ? data.evidenceImages.map(String)
-              : [],
-            featured: Boolean(data.featured),
-          };
-        });
-        return mapDocToPortfolio(d.id, d.data(), [], projects, [], []);
-      }),
-    );
+    const results: PortfolioData[] = snap.docs
+      .map((d) => mapSnapshotDocToPublicLookup(d.id, d.data())?.portfolio || null)
+      .filter((p): p is PortfolioData => p !== null);
 
     if (!results.some((r) => r.slug === SHOWCASE_REFERENCE_PORTFOLIO.slug)) {
       results.push(SHOWCASE_REFERENCE_PORTFOLIO);
@@ -1483,18 +1728,36 @@ export async function approveAndPublishTailoredPortfolio(
   const cleanSlug = normalizeSlug(slug);
   const tailoredRef = doc(db, 'tailoredPortfolios', tailoredId);
   const slugRef = doc(db, 'slugs', cleanSlug);
+  const publishedRef = doc(db, 'publishedPortfolios', cleanSlug);
+
+  // Hydrate subcollections beforehand so transaction writes complete snapshot atomically
+  let hydratedRecord: TailoredPortfolioRecord | null = null;
+  if (published) {
+    const preSnap = await getDoc(tailoredRef);
+    if (!preSnap.exists() || preSnap.data().ownerId !== uid) {
+      throw new Error('This tailored portfolio draft could not be found.');
+    }
+    hydratedRecord = await hydrateTailoredDoc(tailoredId, preSnap.data() || {});
+  }
 
   try {
     await runTransaction(db, async (tx) => {
       const tailoredSnap = await tx.get(tailoredRef);
       const slugSnap = await tx.get(slugRef);
+      const publishedSnap = await tx.get(publishedRef);
+
       if (!tailoredSnap.exists() || tailoredSnap.data().ownerId !== uid) {
         throw new Error('TAILORED_NOT_FOUND');
       }
       if (!slugSnap.exists() || slugSnap.data().ownerId !== uid) {
         throw new Error('SLUG_TAKEN');
       }
+      if (publishedSnap.exists() && publishedSnap.data().ownerId !== uid) {
+        throw new Error('SLUG_TAKEN');
+      }
+
       const cur = tailoredSnap.data();
+      const nextPublishedAt = published ? cur.publishedAt || serverTimestamp() : cur.publishedAt ?? null;
 
       tx.update(slugRef, {
         published,
@@ -1505,9 +1768,31 @@ export async function approveAndPublishTailoredPortfolio(
         approved,
         approvedAt: approved ? cur.approvedAt || serverTimestamp() : null,
         published,
-        publishedAt: published ? cur.publishedAt || serverTimestamp() : cur.publishedAt ?? null,
+        publishedAt: nextPublishedAt,
+        publishedRevisionAt: published ? serverTimestamp() : cur.publishedRevisionAt ?? null,
+        hasUnpublishedChanges: false,
         updatedAt: serverTimestamp(),
       });
+
+      if (published && hydratedRecord) {
+        tx.set(
+          publishedRef,
+          buildPublishedSnapshotPayload({
+            uid,
+            portfolioId: tailoredId,
+            cleanSlug,
+            targetType: 'tailored',
+            publishedAtVal: nextPublishedAt,
+            portfolio: hydratedRecord,
+            opportunityTitle: hydratedRecord.opportunityTitle,
+            matchPercentage: hydratedRecord.matchPercentage,
+            evidenceBackedCount: hydratedRecord.evidenceBackedCount,
+            totalRequiredSkills: hydratedRecord.totalRequiredSkills,
+          }),
+        );
+      } else if (!published && publishedSnap.exists() && publishedSnap.data().ownerId === uid) {
+        tx.delete(publishedRef);
+      }
     });
 
     const refreshed = await getDoc(tailoredRef);
@@ -1543,6 +1828,10 @@ export async function deleteTailoredPortfolioTransaction(
       if (slugSnap.exists() && slugSnap.data().ownerId === uid) {
         batch.delete(doc(db, 'slugs', cleanSlug));
       }
+      const publishedSnap = await getDoc(doc(db, 'publishedPortfolios', cleanSlug));
+      if (publishedSnap.exists() && publishedSnap.data().ownerId === uid) {
+        batch.delete(doc(db, 'publishedPortfolios', cleanSlug));
+      }
     }
     await batch.commit();
   } catch (err) {
@@ -1551,7 +1840,7 @@ export async function deleteTailoredPortfolioTransaction(
 }
 
 // ============================================================================
-// Client Engagement Analytics (Real Public Events Only; Excludes Owner/Preview)
+// Client Engagement Analytics (Rate-Limited Server Gate; Real Events Only)
 // ============================================================================
 
 export async function trackPublicEngagementEvent(params: {
@@ -1568,24 +1857,17 @@ export async function trackPublicEngagementEvent(params: {
   const cleanSlug = normalizeSlug(params.portfolioSlug);
   if (!isValidSlug(cleanSlug)) return;
 
-  const tailoredId = clampStr(params.tailoredId || '', 128);
-  const payload = {
-    portfolioOwnerId: params.portfolioOwnerId,
-    portfolioSlug: cleanSlug,
-    tailoredId,
-    eventType: params.eventType,
-    dateKey: formatUtcDateKey(),
-    targetId: clampStr(params.targetId || '', 64),
-    targetLabel: clampStr(params.targetLabel || '', 140),
-    isTailored: Boolean(tailoredId),
-    createdAt: serverTimestamp(),
-  };
-
   try {
-    await addDoc(
-      collection(db, `portfolios/${params.portfolioOwnerId}/analyticsEvents`),
-      payload,
-    );
+    await fetch('/api/public/analytics', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        slug: cleanSlug,
+        eventType: params.eventType,
+        targetId: clampStr(params.targetId || '', 64),
+        targetLabel: clampStr(params.targetLabel || '', 140),
+      }),
+    });
   } catch {
     // Non-critical public analytics tracking must never disrupt visitor reading experience
   }
@@ -1626,3 +1908,64 @@ export async function fetchOwnerAnalyticsEvents(
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
+
+// ============================================================================
+// Client Inquiry Inbox (Owner-Only Read/Status Update/Delete)
+// ============================================================================
+
+export async function fetchOwnerInquiries(
+  uid: string,
+  maxInquiries = 100,
+): Promise<ClientInquiryRecord[]> {
+  const path = `portfolios/${uid}/inquiries`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, path), orderBy('createdAt', 'desc'), limit(maxInquiries)),
+    );
+    return snap.docs.map((d) => {
+      const data = d.data();
+      const rawStatus = String(data.status || 'new');
+      const status: ClientInquiryStatus =
+        rawStatus === 'read' || rawStatus === 'archived' ? rawStatus : 'new';
+      return {
+        id: d.id,
+        portfolioOwnerId: String(data.portfolioOwnerId || uid),
+        portfolioSlug: String(data.portfolioSlug || ''),
+        portfolioTitle: String(data.portfolioTitle || ''),
+        senderName: String(data.senderName || ''),
+        senderEmail: String(data.senderEmail || ''),
+        companyOrRole: String(data.companyOrRole || ''),
+        projectScope: String(data.projectScope || ''),
+        budgetOrTimeline: String(data.budgetOrTimeline || ''),
+        message: String(data.message || ''),
+        status,
+        createdAt: tsToIso(data.createdAt),
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function updateInquiryStatus(
+  uid: string,
+  inquiryId: string,
+  status: ClientInquiryStatus,
+): Promise<void> {
+  const path = `portfolios/${uid}/inquiries/${inquiryId}`;
+  try {
+    await updateDoc(doc(db, 'portfolios', uid, 'inquiries', inquiryId), { status });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteInquiry(uid: string, inquiryId: string): Promise<void> {
+  const path = `portfolios/${uid}/inquiries/${inquiryId}`;
+  try {
+    await deleteDoc(doc(db, 'portfolios', uid, 'inquiries', inquiryId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+

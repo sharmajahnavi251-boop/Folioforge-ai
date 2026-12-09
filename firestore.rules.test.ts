@@ -29,12 +29,14 @@ describe('Firestore Security Rules (Static & Dirty Dozen Invariants)', () => {
     expect(rulesSource).toContain('getAfter(/databases/$(database)/documents/slugs/$(incoming().slug)).data.ownerId == userId');
   });
 
-  it('protects unpublished portfolios from unauthenticated reads and list scraping', () => {
+  it('isolates private drafts/tailored briefs to owners while exposing only approved published snapshots publicly', () => {
+    expect(rulesSource).toContain('match /publishedPortfolios/{slug}');
     expect(rulesSource).toContain(
-      'allow get: if isValidId(userId) && (isOwner(userId) || (resource != null && resource.data.published == true));',
+      '(resource != null && resource.data.published == true && resource.data.approved == true)',
     );
+    expect(rulesSource).toContain('allow get: if isValidId(userId) && isOwner(userId);');
     expect(rulesSource).toContain(
-      'allow list: if resource.data.published == true || (isSignedIn() && resource.data.ownerId == request.auth.uid);',
+      'allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;',
     );
   });
 
@@ -43,6 +45,7 @@ describe('Firestore Security Rules (Static & Dirty Dozen Invariants)', () => {
     expect(rulesSource).toContain("val.matches('^https?://.*')");
     expect(rulesSource).toContain('data.technologies.size() <= 12');
     expect(rulesSource).toContain('data.bio.size() <= 1500');
+    expect(rulesSource).toContain("data.template in ['editorial', 'noir', 'minimal', 'terminal']");
   });
 
   it('validates skillIds, evidenceImages, and githubEvidence subcollection invariants', () => {
@@ -53,7 +56,6 @@ describe('Firestore Security Rules (Static & Dirty Dozen Invariants)', () => {
     expect(rulesSource).toContain('data.skillIds.size() <= 25');
     expect(rulesSource).toContain('data.evidenceImages.size() <= 4');
     expect(rulesSource).toContain('data.matchedSkillIds.size() <= 25');
-    expect(rulesSource).toContain('isParentPortfolioReadable(userId)');
   });
 
   it('enforces owner approval before publishing tailored portfolios and preserves slug uniqueness', () => {
@@ -66,18 +68,32 @@ describe('Firestore Security Rules (Static & Dirty Dozen Invariants)', () => {
     );
   });
 
-  it('isolates opportunity analyses to owners and enforces append-only analytics on published targets', () => {
+  it('isolates opportunity analyses to owners and gates analytics & inquiries on active published snapshots', () => {
     expect(rulesSource).toContain('match /opportunities/{opportunityId}');
     expect(rulesSource).toContain('allow get: if isValidId(userId) && isValidId(opportunityId) && isOwner(userId);');
     expect(rulesSource).toContain('match /analyticsEvents/{eventId}');
-    expect(rulesSource).toContain('allow list: if isValidId(userId) && isOwner(userId);');
-    expect(rulesSource).toContain('isAnalyticsTargetPublished(userId, incoming())');
+    expect(rulesSource).toContain('allow list: if isOwner(userId);');
+    expect(rulesSource).toContain('isPublishedSnapshotActive(userId, incoming().portfolioSlug)');
     expect(rulesSource).toContain('data.createdAt == request.time;');
     expect(rulesSource).toContain('allow update, delete: if false;');
+
+    expect(rulesSource).toContain('match /inquiries/{inquiryId}');
+    expect(rulesSource).toContain('isValidClientInquiry(incoming(), userId)');
+    expect(rulesSource).toContain('isValidClientInquiryStatusUpdate(incoming(), existing(), userId)');
+    expect(rulesSource).toContain("data.status == 'new'");
+  });
+
+  it('secures /mediaAssets with size/mime allowlists and forbids collection listing', () => {
+    expect(rulesSource).toContain('match /mediaAssets/{assetId}');
+    expect(rulesSource).toContain('isValidMediaAsset(incoming(), userId)');
+    expect(rulesSource).toContain("data.mimeType in ['image/jpeg', 'image/webp', 'image/png']");
+    expect(rulesSource).toContain('data.dataBase64.size() <= 280000');
+    expect(rulesSource).toContain('allow list: if false;');
   });
 
   it('validates all evidenceImages indices, blocks asset path traversal, and enforces slug published parity', () => {
     expect(rulesSource).toContain("val.matches('^/src/assets/images/[A-Za-z0-9_.-]+$') && !val.matches('.*\\\\.\\\\..*')");
+    expect(rulesSource).toContain("val.matches('^/api/media/[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$') && !val.matches('.*\\\\.\\\\..*')");
     expect(rulesSource).toContain('isSafeUrlOrEmpty(data.evidenceImages[3])');
     expect(rulesSource).toContain('.data.published == incoming().published');
   });

@@ -22,8 +22,27 @@
   font-variant-numeric: tabular-nums;
 }
 
+.font-mono-heading {
+  font-family: var(--font-mono);
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #09090b !important;
+  }
+
+  a {
+    text-decoration: underline;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

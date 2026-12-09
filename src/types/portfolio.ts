@@ -1,4 +1,4 @@
-export type PortfolioTemplate = 'editorial' | 'noir';
+export type PortfolioTemplate = 'editorial' | 'noir' | 'minimal' | 'terminal';
 export type PortfolioAccent = 'cobalt' | 'emerald' | 'amber' | 'crimson';
 export type SkillProficiency = 'Core' | 'Advanced' | 'Working';
 export type SkillEvidenceTier = 'declared' | 'evidence_attached' | 'repo_checked';
@@ -102,6 +102,8 @@ export interface PortfolioData {
   slug: string;
   published: boolean;
   publishedAt: string | null;
+  publishedRevisionAt?: string | null;
+  hasUnpublishedChanges?: boolean;
   updatedAt: string;
   template: PortfolioTemplate;
   accent: PortfolioAccent;
@@ -111,6 +113,70 @@ export interface PortfolioData {
   testimonials: PortfolioTestimonial[];
   githubEvidence: GitHubRepoEvidence[];
   contact: PortfolioContact;
+}
+
+export interface PortfolioChatCitation {
+  projectId: string;
+  projectTitle: string;
+  reason: string;
+}
+
+export interface GithubOwnershipAssessment {
+  status: 'handle_matches_owner' | 'listed_contributor' | 'unverified_ownership' | 'no_handle_provided';
+  ownerLogin: string;
+  claimedHandle: string;
+  contributorMatchLogin: string | null;
+  contributorCommits: number | null;
+  summary: string;
+}
+
+export type ClientInquiryStatus = 'new' | 'read' | 'archived';
+
+export interface ClientInquiryRecord {
+  id: string;
+  portfolioOwnerId: string;
+  portfolioSlug: string;
+  portfolioTitle: string;
+  senderName: string;
+  senderEmail: string;
+  companyOrRole: string;
+  projectScope: string;
+  budgetOrTimeline: string;
+  message: string;
+  status: ClientInquiryStatus;
+  createdAt: string;
+}
+
+export interface ParsedResumeImport {
+  fullName: string;
+  headline: string;
+  tagline: string;
+  bio: string;
+  location: string;
+  experienceYears: string;
+  educationOrFocus: string;
+  skills: Array<{
+    name: string;
+    category: string;
+    proficiency: SkillProficiency;
+    years?: string;
+  }>;
+  projects: Array<{
+    title: string;
+    role: string;
+    year: string;
+    category: string;
+    summary: string;
+    outcome: string;
+    technologies: string[];
+    repoUrl: string;
+    liveUrl: string;
+  }>;
+  contactEmail: string;
+  contactGithub: string;
+  contactLinkedin: string;
+  contactWebsite: string;
+  isMock?: boolean;
 }
 
 export interface PublicUser {
@@ -202,11 +268,15 @@ export function isValidSlug(slug: string): boolean {
 }
 
 const LOCAL_ASSET_URL_REGEX = /^\/src\/assets\/images\/[A-Za-z0-9_.-]+$/;
+const LOCAL_MEDIA_URL_REGEX = /^\/api\/media\/[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/;
 
 export function sanitizeExternalUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  if (LOCAL_ASSET_URL_REGEX.test(trimmed) && !trimmed.includes('..')) {
+  if (
+    (LOCAL_ASSET_URL_REGEX.test(trimmed) || LOCAL_MEDIA_URL_REGEX.test(trimmed)) &&
+    !trimmed.includes('..')
+  ) {
     return trimmed.slice(0, 500);
   }
   if (trimmed.startsWith('/')) {
@@ -228,6 +298,80 @@ export function sanitizeExternalUrl(raw: string): string {
 
 export function clampStr(value: string | undefined, max: number): string {
   return (value ?? '').trim().slice(0, max);
+}
+
+export function extractGithubUsernameFromUrl(rawUrl: string | undefined): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
+    if (!parsed.hostname.toLowerCase().endsWith('github.com')) return '';
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    if (segments.length === 0) return '';
+    const handle = segments[0].replace(/^@/, '').trim();
+    return /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(handle) ? handle : '';
+  } catch {
+    return '';
+  }
+}
+
+export function computeGithubOwnershipAssessment(
+  evidence: GitHubRepoEvidence,
+  contactGithubUrl?: string,
+): GithubOwnershipAssessment {
+  const ownerLogin = (evidence.repoFullName.split('/')[0] || '').trim();
+  const claimedHandle = extractGithubUsernameFromUrl(contactGithubUrl);
+
+  const contributorMatch = claimedHandle
+    ? (evidence.topContributors || []).find(
+        (c) => c.login.toLowerCase() === claimedHandle.toLowerCase(),
+      )
+    : undefined;
+
+  if (!claimedHandle) {
+    return {
+      status: 'no_handle_provided',
+      ownerLogin,
+      claimedHandle: '',
+      contributorMatchLogin: null,
+      contributorCommits: null,
+      summary:
+        'Repository metrics were fetched from the public GitHub REST API. Individual authorship is not verified because no GitHub profile handle is set in Contact & Socials.',
+    };
+  }
+
+  if (ownerLogin && ownerLogin.toLowerCase() === claimedHandle.toLowerCase()) {
+    return {
+      status: 'handle_matches_owner',
+      ownerLogin,
+      claimedHandle,
+      contributorMatchLogin: contributorMatch?.login || claimedHandle,
+      contributorCommits: contributorMatch?.contributions ?? null,
+      summary: contributorMatch
+        ? `Repository owner (@${ownerLogin}) matches your Contact GitHub handle, with ${contributorMatch.contributions} commits recorded in the top contributors list.`
+        : `Repository namespace (@${ownerLogin}) matches your Contact GitHub handle. OAuth commit-email proof is not performed.`,
+    };
+  }
+
+  if (contributorMatch) {
+    return {
+      status: 'listed_contributor',
+      ownerLogin,
+      claimedHandle,
+      contributorMatchLogin: contributorMatch.login,
+      contributorCommits: contributorMatch.contributions,
+      summary: `@${contributorMatch.login} appears in public contributors (${contributorMatch.contributions} commits) under organization/owner @${ownerLogin}.`,
+    };
+  }
+
+  return {
+    status: 'unverified_ownership',
+    ownerLogin,
+    claimedHandle,
+    contributorMatchLogin: null,
+    contributorCommits: null,
+    summary: `Analysis is live from GitHub REST API, but @${claimedHandle} does not match repo owner @${ownerLogin} or appear in top ${Math.max(1, (evidence.topContributors || []).length)} listed contributors. Treat as external reference unless team contribution is explained.`,
+  };
 }
 
 export function projectHasProofEvidence(project: PortfolioProject): boolean {
@@ -479,84 +623,55 @@ export const SHOWCASE_REFERENCE_PORTFOLIO: PortfolioData = {
   },
 };
 
-export function createDefaultGuestDraft(): PortfolioData {
+export function createBlankStarterPortfolio(user?: PublicUser | null): PortfolioData {
+  const rawName = clampStr(user?.name, 80);
+  const candidateSlug = rawName ? normalizeSlug(rawName) : '';
+  const initialSlug = isValidSlug(candidateSlug)
+    ? candidateSlug
+    : `portfolio-${Math.random().toString(36).slice(2, 6)}`;
+
   return {
-    id: 'local-draft',
-    ownerId: 'guest',
-    slug: 'jordan-patel',
+    id: user?.id || 'local-draft',
+    ownerId: user?.id || 'guest',
+    slug: initialSlug,
     published: false,
     publishedAt: null,
+    publishedRevisionAt: null,
+    hasUnpublishedChanges: false,
     updatedAt: new Date().toISOString(),
     template: 'editorial',
     accent: 'cobalt',
     profile: {
-      fullName: 'Jordan Patel',
-      headline: 'Frontend Developer & UI Designer',
-      tagline:
-        'I build fast, accessible web products and clean component systems for student startups and small teams.',
-      bio: 'Final-year engineering student and freelance product builder. I specialize in turning complex workflows into intuitive React and TypeScript interfaces with clear documentation and responsive design.',
-      location: 'Mathura, India · Remote',
-      availability: 'Available for freelance & internship opportunities',
-      avatarUrl: '/src/assets/images/avatar_showcase_creator_1796796596430.jpg',
-      experienceYears: '2+ Years',
-      completedProjectsLabel: '8 Shipped Projects',
-      educationOrFocus: 'B.Tech CS · Product Engineering',
+      fullName: rawName || 'Your Name',
+      headline: '',
+      tagline: '',
+      bio: '',
+      location: '',
+      availability: '',
+      avatarUrl: '',
+      experienceYears: '',
+      completedProjectsLabel: '',
+      educationOrFocus: '',
     },
-    skills: [
-      { id: 'sk-1', name: 'React & TypeScript', category: 'Engineering', proficiency: 'Core', years: '2 yrs' },
-      { id: 'sk-2', name: 'Tailwind CSS', category: 'Design & UI', proficiency: 'Core', years: '2 yrs' },
-      { id: 'sk-3', name: 'Node.js & Express', category: 'Engineering', proficiency: 'Advanced', years: '1.5 yrs' },
-      { id: 'sk-4', name: 'Figma Wireframing', category: 'Design & UI', proficiency: 'Advanced', years: '2 yrs' },
-    ],
-    projects: [
-      {
-        id: 'prj-1',
-        title: 'Campus Event & Volunteer Hub',
-        role: 'Lead Frontend Engineer',
-        year: '2026',
-        category: 'Web Application',
-        summary:
-          'Built a centralized registration and schedule dashboard for 1,200+ university festival attendees with instant search and mobile check-in.',
-        outcome: 'Cut registration desk check-in times from 4 minutes to 25 seconds per attendee.',
-        technologies: ['React', 'TypeScript', 'Node.js', 'Tailwind CSS'],
-        skillIds: ['sk-1', 'sk-2', 'sk-3'],
-        liveUrl: 'https://example.com/campus-hub',
-        repoUrl: 'https://github.com/example/campus-hub',
-        coverImage: '/src/assets/images/project_fintech_cover_1796796596829.jpg',
-        evidenceImages: [],
-        featured: true,
-      },
-      {
-        id: 'prj-2',
-        title: 'Editorial Study Notes Reader',
-        role: 'Product Designer & Developer',
-        year: '2025',
-        category: 'Mobile Web',
-        summary:
-          'Designed a typography-first reading companion for engineering lecture notes with offline caching and clean formula legibility.',
-        outcome: 'Adopted by 340+ classmates during semester exam preparation.',
-        technologies: ['TypeScript', 'Vite', 'PWA'],
-        skillIds: ['sk-1'],
-        liveUrl: 'https://example.com/notes-reader',
-        repoUrl: '',
-        coverImage: '/src/assets/images/project_mobile_commerce_cover_1796796597216.jpg',
-        evidenceImages: [],
-        featured: false,
-      },
-    ],
+    skills: [],
+    projects: [],
     testimonials: [],
     githubEvidence: [],
     contact: {
-      email: 'jordan.patel@example.com',
+      email: clampStr(user?.email, 120),
       website: '',
-      github: 'https://github.com/example',
-      linkedin: 'https://linkedin.com/in/example',
+      github: '',
+      linkedin: '',
       dribbble: '',
       twitter: '',
       bookingUrl: '',
-      ctaLabel: 'Start a Project Conversation',
+      ctaLabel: 'Send an Inquiry',
     },
   };
+}
+
+export function createDefaultGuestDraft(): PortfolioData {
+  return createBlankStarterPortfolio(null);
 }
 
 // ============================================================================
@@ -582,6 +697,8 @@ export interface HealthImprovementAction {
   id: string;
   category: HealthCategoryKey;
   sectionTarget: 'profile' | 'skills' | 'projects' | 'evidence' | 'contact';
+  fieldHint?: string;
+  projectId?: string;
   priority: 'high' | 'medium' | 'low';
   pointsAvailable: number;
   title: string;
@@ -618,6 +735,7 @@ export function computePortfolioHealthScore(portfolio: PortfolioData): Portfolio
       id: 'prof-headline',
       category: 'profile',
       sectionTarget: 'profile',
+      fieldHint: 'profile-headline',
       priority: 'high',
       pointsAvailable: 4,
       title: 'Add a specific Role / Headline',
@@ -631,6 +749,7 @@ export function computePortfolioHealthScore(portfolio: PortfolioData): Portfolio
       id: 'prof-tagline',
       category: 'profile',
       sectionTarget: 'profile',
+      fieldHint: 'profile-tagline',
       priority: 'high',
       pointsAvailable: 4,
       title: 'Expand your Hero Positioning Statement',
@@ -644,6 +763,7 @@ export function computePortfolioHealthScore(portfolio: PortfolioData): Portfolio
       id: 'prof-bio',
       category: 'profile',
       sectionTarget: 'profile',
+      fieldHint: 'profile-bio',
       priority: 'medium',
       pointsAvailable: 5,
       title: 'Flesh out your About Bio (60+ characters)',
@@ -657,6 +777,7 @@ export function computePortfolioHealthScore(portfolio: PortfolioData): Portfolio
       id: 'prof-location',
       category: 'profile',
       sectionTarget: 'profile',
+      fieldHint: 'profile-location',
       priority: 'low',
       pointsAvailable: 2,
       title: 'Set your Location and Availability Status',
@@ -670,6 +791,7 @@ export function computePortfolioHealthScore(portfolio: PortfolioData): Portfolio
       id: 'prof-creds',
       category: 'profile',
       sectionTarget: 'profile',
+      fieldHint: 'profile-experience',
       priority: 'low',
       pointsAvailable: 2,
       title: 'Fill Experience and Education / Focus fields',
@@ -722,6 +844,8 @@ export function computePortfolioHealthScore(portfolio: PortfolioData): Portfolio
         id: 'ev-project-links',
         category: 'projectEvidence',
         sectionTarget: 'projects',
+        fieldHint: 'project-live-url',
+        projectId: missingLinkProj?.id,
         priority: 'high',
         pointsAvailable: 10 - linkPoints,
         title: `Attach live demo or repo URL to "${missingLinkProj?.title || 'projects'}"`,
@@ -737,10 +861,17 @@ export function computePortfolioHealthScore(portfolio: PortfolioData): Portfolio
     const visualPoints = Math.round((projectsWithVisuals / projects.length) * 6);
     projectEvidenceScore += visualPoints;
     if (visualPoints < 6) {
+      const missingVisualProj = projects.find(
+        (p) =>
+          !sanitizeExternalUrl(p.coverImage) &&
+          !(p.evidenceImages || []).some((img) => Boolean(sanitizeExternalUrl(img))),
+      );
       suggestions.push({
         id: 'ev-visuals',
         category: 'projectEvidence',
         sectionTarget: 'projects',
+        fieldHint: 'project-cover',
+        projectId: missingVisualProj?.id,
         priority: 'medium',
         pointsAvailable: 6 - visualPoints,
         title: 'Add cover images or evidence screenshots to all projects',
@@ -842,6 +973,7 @@ export function computePortfolioHealthScore(portfolio: PortfolioData): Portfolio
       id: 'ct-email',
       category: 'contact',
       sectionTarget: 'contact',
+      fieldHint: 'contact-email',
       priority: 'high',
       pointsAvailable: 4,
       title: 'Add a public contact email address',
@@ -865,6 +997,7 @@ export function computePortfolioHealthScore(portfolio: PortfolioData): Portfolio
       id: 'ct-links',
       category: 'contact',
       sectionTarget: 'contact',
+      fieldHint: 'contact-github',
       priority: 'medium',
       pointsAvailable: 4 - linkCountPts,
       title: 'Add GitHub, LinkedIn, or website links',
@@ -883,6 +1016,7 @@ export function computePortfolioHealthScore(portfolio: PortfolioData): Portfolio
       id: 'ct-cta-pair',
       category: 'contact',
       sectionTarget: 'contact',
+      fieldHint: 'contact-linkedin',
       priority: 'low',
       pointsAvailable: 2,
       title: 'Pair GitHub + LinkedIn (or a booking link) with a clear CTA',
@@ -903,6 +1037,8 @@ export function computePortfolioHealthScore(portfolio: PortfolioData): Portfolio
         id: 'desc-summary',
         category: 'projectDescriptions',
         sectionTarget: 'projects',
+        fieldHint: 'project-summary',
+        projectId: shortProj?.id,
         priority: 'medium',
         pointsAvailable: 8 - summaryPts,
         title: `Expand summary for "${shortProj?.title || 'projects'}" (80+ chars)`,
@@ -919,6 +1055,8 @@ export function computePortfolioHealthScore(portfolio: PortfolioData): Portfolio
         id: 'desc-outcome',
         category: 'projectDescriptions',
         sectionTarget: 'projects',
+        fieldHint: 'project-outcome',
+        projectId: missingOutcome?.id,
         priority: 'high',
         pointsAvailable: 5 - outcomePts,
         title: `Add measurable outcome for "${missingOutcome?.title || 'projects'}"`,
@@ -1428,7 +1566,70 @@ export function computeAnalyticsSummary(
     totalInteractions: totalProjectClicks + totalGithubClicks + totalContactClicks,
     dailySeries: Array.from(dailyMap.values()),
     topProjects,
-    recentEvents: events.slice(0, 12),
+    recentEvents: events.slice(0, 16),
   };
 }
+
+export type AnalyticsDateRange = '7d' | '14d' | '30d' | 'all';
+
+export function filterAnalyticsEvents(
+  events: AnalyticsEventRecord[],
+  options: {
+    range?: AnalyticsDateRange;
+    eventType?: AnalyticsEventType | 'all';
+    nowDate?: Date;
+  },
+): AnalyticsEventRecord[] {
+  const nowDate = options.nowDate || new Date();
+  const cutoffKey = (() => {
+    if (!options.range || options.range === 'all') return null;
+    const span = options.range === '7d' ? 7 : options.range === '30d' ? 30 : 14;
+    const todayUtc = new Date(
+      Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), nowDate.getUTCDate()),
+    );
+    const cutoff = new Date(todayUtc.getTime() - (span - 1) * 24 * 60 * 60 * 1000);
+    return formatUtcDateKey(cutoff);
+  })();
+
+  return events.filter((ev) => {
+    if (options.eventType && options.eventType !== 'all' && ev.eventType !== options.eventType) {
+      return false;
+    }
+    if (cutoffKey && ev.dateKey < cutoffKey) {
+      return false;
+    }
+    return true;
+  });
+}
+
+export function escapeCsvCell(raw: string): string {
+  const value = String(raw ?? '').replace(/\r?\n/g, ' ');
+  const safe = /^[=+\-@\t]/.test(value) ? `'${value}` : value;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+export function formatAnalyticsEventsToCsv(events: AnalyticsEventRecord[]): string {
+  const header = [
+    'timestamp',
+    'date_utc',
+    'event_type',
+    'portfolio_slug',
+    'variant',
+    'target_id',
+    'target_label',
+  ].join(',');
+  const rows = events.map((ev) =>
+    [
+      escapeCsvCell(ev.createdAt),
+      escapeCsvCell(ev.dateKey),
+      escapeCsvCell(ev.eventType),
+      escapeCsvCell(ev.portfolioSlug),
+      escapeCsvCell(ev.isTailored ? 'tailored' : 'primary'),
+      escapeCsvCell(ev.targetId),
+      escapeCsvCell(ev.targetLabel),
+    ].join(','),
+  );
+  return [header, ...rows].join('\n');
+}
+
 

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -5,10 +6,12 @@ import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import firebaseAppletConfig from './firebase-applet-config.json' with { type: 'json' };
 import {
   chatWithPortfolioRepresentative,
   enhancePortfolioContent,
   extractOpportunityMatchWithAi,
+  importResumeContentWithAi,
   type RepresentativeChatTurn,
 } from './server/ai.ts';
 import {
@@ -17,12 +20,14 @@ import {
   getGithubAuthMode,
 } from './server/github.ts';
 import {
+  commitPublicFirestoreCreate,
+  fetchPublicMediaAsset,
   fetchPublishedPortfolioForServer,
   type ServerPublicPortfolioResult,
 } from './server/publicFirestore.ts';
 import { SlidingWindowRateLimiter } from './server/rateLimit.ts';
 import { clampString } from './server/types.ts';
-import { isValidSlug, normalizeSlug } from './src/types/portfolio.ts';
+import { formatUtcDateKey, isValidSlug, normalizeSlug } from './src/types/portfolio.ts';
 
 dotenv.config();
 
@@ -31,11 +36,20 @@ interface FirebaseAppletConfig {
 }
 
 function loadFirebaseProjectId(): string | undefined {
+  if (firebaseAppletConfig?.projectId) {
+    return firebaseAppletConfig.projectId;
+  }
   try {
-    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    if (!fs.existsSync(cfgPath)) return undefined;
-    const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as FirebaseAppletConfig;
-    return raw.projectId;
+    const candidates = [
+      path.resolve(process.cwd(), 'firebase-applet-config.json'),
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'firebase-applet-config.json'),
+    ];
+    for (const cfgPath of candidates) {
+      if (!fs.existsSync(cfgPath)) continue;
+      const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as FirebaseAppletConfig;
+      if (raw.projectId) return raw.projectId;
+    }
+    return undefined;
   } catch {
     return undefined;
   }
@@ -125,21 +139,46 @@ function mapGeminiError(error: unknown, res: Response): void {
 export interface AppOptions {
   enableVite?: boolean;
   publicPortfolioLoader?: (slug: string) => Promise<ServerPublicPortfolioResult | null>;
+  publicEventWriter?: (docPath: string, fields: Record<string, unknown>, tsField: string) => Promise<boolean>;
+  publicMediaLoader?: (ownerId: string, assetId: string) => Promise<{ mimeType: string; buffer: Buffer } | null>;
   chatRateLimitMax?: number;
   chatRateLimitWindowMs?: number;
+  analyticsRateLimitMax?: number;
+  inquiryRateLimitMax?: number;
 }
 
 export async function createApp(options: AppOptions = {}) {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
 
   const portfolioLoader =
     options.publicPortfolioLoader ?? ((slug: string) => fetchPublishedPortfolioForServer(slug));
+  const eventWriter =
+    options.publicEventWriter ??
+    ((docPath: string, fields: Record<string, unknown>, tsField: string) =>
+      commitPublicFirestoreCreate(docPath, fields, tsField));
+  const mediaLoader =
+    options.publicMediaLoader ??
+    ((ownerId: string, assetId: string) => fetchPublicMediaAsset(ownerId, assetId));
 
   const publicChatIpLimiter = new SlidingWindowRateLimiter({
     windowMs: options.chatRateLimitWindowMs ?? 60_000,
     maxRequests: options.chatRateLimitMax ?? 12,
   });
+
+  const publicAnalyticsLimiter = new SlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: options.analyticsRateLimitMax ?? 25,
+  });
+
+  const publicInquiryLimiter = new SlidingWindowRateLimiter({
+    windowMs: 15 * 60_000,
+    maxRequests: options.inquiryRateLimitMax ?? 5,
+  });
+
+  // Short-window view deduplication cache (prevents reload spam inflating portfolio_view counts)
+  const recentViewCache = new Map<string, number>();
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -151,6 +190,30 @@ export async function createApp(options: AppOptions = {}) {
       githubAuthMode: getGithubAuthMode(),
       timestamp: new Date().toISOString(),
     });
+  });
+
+  // --- Uploaded Owner Media Asset Delivery (Avatar & Evidence Screenshots) ---
+  app.get('/api/media/:ownerId/:assetId', async (req, res) => {
+    const ownerId = clampString(req.params.ownerId, 128);
+    const assetId = clampString(req.params.assetId, 128);
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(ownerId) || !/^[A-Za-z0-9_.-]{1,128}$/.test(assetId)) {
+      res.status(400).json({ code: 'INVALID_MEDIA_ID', error: 'Invalid media identifier.' });
+      return;
+    }
+
+    try {
+      const asset = await mediaLoader(ownerId, assetId);
+      if (!asset) {
+        res.status(404).json({ code: 'MEDIA_NOT_FOUND', error: 'Media asset not found.' });
+        return;
+      }
+      res.setHeader('Content-Type', asset.mimeType);
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(asset.buffer);
+    } catch {
+      res.status(502).json({ code: 'MEDIA_LOAD_FAILED', error: 'Unable to load media asset.' });
+    }
   });
 
   // --- Server-Side Gemini Portfolio Assistant (Protected by Firebase ID Token) ---
@@ -177,6 +240,26 @@ export async function createApp(options: AppOptions = {}) {
         projectTitle: clampString(body.projectTitle, 100),
       });
       res.json(result);
+    } catch (error) {
+      mapGeminiError(error, res);
+    }
+  });
+
+  // --- Server-Side AI Resume Import (Protected by Firebase ID Token) ---
+  app.post('/api/ai/resume-import', requireFirebaseIdToken, async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const resumeText = clampString(body.resumeText, 24000);
+    if (resumeText.length < 40) {
+      res.status(400).json({
+        code: 'RESUME_TOO_SHORT',
+        error: 'Please paste or upload at least 40 characters of resume text to extract.',
+      });
+      return;
+    }
+
+    try {
+      const parsed = await importResumeContentWithAi(resumeText);
+      res.json(parsed);
     } catch (error) {
       mapGeminiError(error, res);
     }
@@ -231,7 +314,7 @@ export async function createApp(options: AppOptions = {}) {
     }
   });
 
-  // --- Server-Side Public AI Portfolio Representative (No Login Required; Published Data Only) ---
+  // --- Server-Side Public AI Portfolio Representative (No Login Required; Published Snapshot Only) ---
   app.post('/api/public/portfolio-chat', async (req, res) => {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const slug = normalizeSlug(clampString(body.slug, 80));
@@ -282,7 +365,7 @@ export async function createApp(options: AppOptions = {}) {
         return;
       }
 
-      const reply = await chatWithPortfolioRepresentative({
+      const result = await chatWithPortfolioRepresentative({
         portfolio: loaded.portfolio,
         question,
         history,
@@ -290,7 +373,8 @@ export async function createApp(options: AppOptions = {}) {
       });
 
       res.json({
-        reply,
+        reply: result.reply,
+        citations: result.citations,
         portfolioName: loaded.portfolio.profile.fullName,
         slug: loaded.portfolio.slug,
       });
@@ -304,6 +388,193 @@ export async function createApp(options: AppOptions = {}) {
         return;
       }
       mapGeminiError(error, res);
+    }
+  });
+
+  // --- Server-Side Spam-Protected Engagement Event Tracking (No Client Login Required) ---
+  app.post('/api/public/analytics', async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const slug = normalizeSlug(clampString(body.slug, 80));
+    const eventType = body.eventType;
+    if (
+      !isValidSlug(slug) ||
+      (eventType !== 'portfolio_view' &&
+        eventType !== 'project_click' &&
+        eventType !== 'github_click' &&
+        eventType !== 'contact_click')
+    ) {
+      res.status(400).json({ code: 'INVALID_ANALYTICS_PAYLOAD', error: 'Invalid analytics event payload.' });
+      return;
+    }
+
+    const clientIp = getClientIp(req);
+    const rateDecision = publicAnalyticsLimiter.check(`${clientIp}:${slug}`);
+    res.setHeader('X-RateLimit-Remaining', String(rateDecision.remaining));
+    if (!rateDecision.allowed) {
+      res.setHeader('Retry-After', String(rateDecision.retryAfterSeconds));
+      res.status(429).json({
+        code: 'RATE_LIMITED',
+        retryAfterSeconds: rateDecision.retryAfterSeconds,
+        error: 'Analytics rate limit reached.',
+      });
+      return;
+    }
+
+    const dateKey = formatUtcDateKey();
+    if (eventType === 'portfolio_view') {
+      const dedupKey = `${clientIp}:${slug}:${dateKey}`;
+      const lastSeen = recentViewCache.get(dedupKey);
+      const now = Date.now();
+      if (lastSeen && now - lastSeen < 10 * 60_000) {
+        res.status(200).json({ recorded: false, deduplicated: true });
+        return;
+      }
+      if (recentViewCache.size > 5000) recentViewCache.clear();
+      recentViewCache.set(dedupKey, now);
+    }
+
+    try {
+      const loaded = await portfolioLoader(slug);
+      if (!loaded || !loaded.portfolio.published || !loaded.portfolio.ownerId) {
+        res.status(404).json({ code: 'PORTFOLIO_NOT_FOUND', error: 'No published portfolio at handle.' });
+        return;
+      }
+
+      if (loaded.portfolio.ownerId === 'showcase-system') {
+        res.status(200).json({ recorded: false, referenceShowcase: true });
+        return;
+      }
+
+      const eventId = `ev-${crypto.randomUUID().slice(0, 16)}`;
+      const ownerId = loaded.portfolio.ownerId;
+      const docPath = `portfolios/${encodeURIComponent(ownerId)}/analyticsEvents/${encodeURIComponent(eventId)}`;
+      const written = await eventWriter(
+        docPath,
+        {
+          portfolioOwnerId: ownerId,
+          portfolioSlug: loaded.portfolio.slug,
+          tailoredId: loaded.isTailored ? loaded.portfolio.id.slice(0, 128) : '',
+          eventType,
+          dateKey,
+          targetId: clampString(body.targetId, 64) || loaded.portfolio.slug.slice(0, 64),
+          targetLabel: clampString(body.targetLabel, 140) || loaded.portfolio.profile.fullName.slice(0, 140),
+          isTailored: loaded.isTailored,
+        },
+        'createdAt',
+      );
+
+      res.status(written ? 201 : 202).json({ recorded: written });
+    } catch {
+      res.status(502).json({ code: 'ANALYTICS_FAILED', error: 'Unable to record event right now.' });
+    }
+  });
+
+  // --- Server-Side Spam-Protected Public Client Inquiry Form (No Client Login Required) ---
+  app.post('/api/public/inquiry', async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+
+    // Silent honeypot drop for automated form bots
+    if (typeof body.website === 'string' && body.website.trim().length > 0) {
+      res.status(201).json({ received: true, id: 'accepted' });
+      return;
+    }
+
+    const slug = normalizeSlug(clampString(body.slug, 80));
+    const senderName = clampString(body.senderName, 80);
+    const senderEmail = clampString(body.senderEmail, 120);
+    const message = clampString(body.message, 2000);
+
+    if (!isValidSlug(slug)) {
+      res.status(400).json({ code: 'INVALID_SLUG', error: 'Invalid portfolio handle.' });
+      return;
+    }
+    if (!senderName) {
+      res.status(400).json({ code: 'INVALID_NAME', error: 'Please provide your name.' });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(senderEmail)) {
+      res.status(400).json({ code: 'INVALID_EMAIL', error: 'Please provide a valid reply email address.' });
+      return;
+    }
+    if (message.length < 5) {
+      res.status(400).json({
+        code: 'INVALID_MESSAGE',
+        error: 'Please enter a short message describing your project or role (at least 5 characters).',
+      });
+      return;
+    }
+
+    const clientIp = getClientIp(req);
+    const rateDecision = publicInquiryLimiter.check(`${clientIp}:${slug}`);
+    res.setHeader('X-RateLimit-Remaining', String(rateDecision.remaining));
+    if (!rateDecision.allowed) {
+      res.setHeader('Retry-After', String(rateDecision.retryAfterSeconds));
+      res.status(429).json({
+        code: 'RATE_LIMITED',
+        retryAfterSeconds: rateDecision.retryAfterSeconds,
+        error: `Inquiry limit reached for this portfolio. Please wait ${rateDecision.retryAfterSeconds}s before sending another message.`,
+      });
+      return;
+    }
+
+    try {
+      const loaded = await portfolioLoader(slug);
+      if (!loaded || !loaded.portfolio.published || !loaded.portfolio.ownerId) {
+        res.status(404).json({ code: 'PORTFOLIO_NOT_FOUND', error: 'Published portfolio not found.' });
+        return;
+      }
+
+      if (loaded.portfolio.ownerId === 'showcase-system') {
+        res.status(201).json({
+          received: true,
+          id: 'showcase-demo',
+          recipientName: loaded.portfolio.profile.fullName,
+          note: 'Reference showcase inquiry previewed (no email sent to demo profile).',
+        });
+        return;
+      }
+
+      const inquiryId = `inq-${crypto.randomUUID().slice(0, 16)}`;
+      const ownerId = loaded.portfolio.ownerId;
+      const docPath = `portfolios/${encodeURIComponent(ownerId)}/inquiries/${encodeURIComponent(inquiryId)}`;
+      const written = await eventWriter(
+        docPath,
+        {
+          portfolioOwnerId: ownerId,
+          portfolioSlug: loaded.portfolio.slug,
+          portfolioTitle: clampString(
+            loaded.opportunityTitle || loaded.portfolio.profile.fullName,
+            120,
+          ),
+          senderName,
+          senderEmail,
+          companyOrRole: clampString(body.companyOrRole, 100),
+          projectScope: clampString(body.projectScope, 140),
+          budgetOrTimeline: clampString(body.budgetOrTimeline, 100),
+          message,
+          status: 'new',
+        },
+        'createdAt',
+      );
+
+      if (!written) {
+        res.status(502).json({
+          code: 'INQUIRY_PERSIST_FAILED',
+          error: 'Unable to deliver inquiry to the owner inbox right now. Please try email.',
+        });
+        return;
+      }
+
+      res.status(201).json({
+        received: true,
+        id: inquiryId,
+        recipientName: loaded.portfolio.profile.fullName,
+      });
+    } catch {
+      res.status(502).json({
+        code: 'INQUIRY_FAILED',
+        error: 'Unable to send inquiry right now. Please try again.',
+      });
     }
   });
 

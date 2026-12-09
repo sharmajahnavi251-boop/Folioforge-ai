@@ -7,6 +7,7 @@ import {
   ExternalLink,
   GitBranch,
   Loader2,
+  QrCode,
   ShieldCheck,
   Sparkles,
   Target,
@@ -37,6 +38,7 @@ import {
   type PublicUser,
   type TailoredPortfolioRecord,
 } from '../types/portfolio';
+import { QrCodeCard } from './QrCodeCard';
 
 interface OpportunityLabProps {
   user: PublicUser | null;
@@ -90,6 +92,7 @@ export function OpportunityLab({
   const [approvalCheckedMap, setApprovalCheckedMap] = useState<Record<string, boolean>>({});
   const [busyTailoredId, setBusyTailoredId] = useState<string | null>(null);
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
+  const [openQrTailoredId, setOpenQrTailoredId] = useState<string | null>(null);
 
   const loadSavedHistory = useCallback(async () => {
     if (!user) {
@@ -720,6 +723,28 @@ export function OpportunityLab({
               />
             </div>
 
+            {/* Side-by-Side Original vs. Tailored Comparison */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 text-xs">
+              <div className="space-y-1.5">
+                <div className="font-semibold text-zinc-900">Original Portfolio (Preserved)</div>
+                <p className="text-[11px] font-mono-tabular text-zinc-500">/p/{portfolio.slug}</p>
+                <p className="font-medium text-zinc-800">{portfolio.profile.headline || 'No headline set'}</p>
+                <p className="text-zinc-600 line-clamp-2">{portfolio.profile.tagline || 'No tagline set'}</p>
+                <p className="text-[11px] text-zinc-500">
+                  {portfolio.projects.length} project(s) · Public status unchanged
+                </p>
+              </div>
+              <div className="space-y-1.5 sm:border-l sm:border-zinc-200 sm:pl-3.5">
+                <div className="font-semibold text-blue-800">Tailored Variant Preview</div>
+                <p className="text-[11px] font-mono-tabular text-blue-700">/p/{tailoredSlug || '...'}</p>
+                <p className="font-medium text-zinc-900">{tailoredHeadline || portfolio.profile.headline}</p>
+                <p className="text-zinc-700 line-clamp-2">{tailoredTagline || portfolio.profile.tagline}</p>
+                <p className="text-[11px] text-blue-700">
+                  {selectedProjectIds.length} curated project(s) · Requires your approval to publish
+                </p>
+              </div>
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-3">
               <span className="text-[11px] text-zinc-500">
                 Primary portfolio <span className="font-mono-tabular">/p/{portfolio.slug}</span> stays untouched.
@@ -885,9 +910,31 @@ export function OpportunityLab({
                             </>
                           )}
                         </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpenQrTailoredId((prev) => (prev === item.id ? null : item.id))
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-50 text-xs font-medium text-zinc-800 cursor-pointer"
+                        >
+                          <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{openQrTailoredId === item.id ? 'Hide QR' : 'QR Code'}</span>
+                        </button>
                       </>
                     )}
                   </div>
+
+                  {item.published && openQrTailoredId === item.id && (
+                    <QrCodeCard
+                      url={
+                        typeof window !== 'undefined'
+                          ? `${window.location.origin}/p/${item.slug}`
+                          : `/p/${item.slug}`
+                      }
+                      label={`QR Code for ${item.opportunityTitle}`}
+                      compact
+                    />
+                  )}
                 </div>
               );
             })}

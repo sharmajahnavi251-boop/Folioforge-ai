@@ -1,9 +1,12 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type {
   ExtractedRequirementSkill,
+  ParsedResumeImport,
+  PortfolioChatCitation,
   PortfolioData,
+  SkillProficiency,
 } from '../src/types/portfolio.ts';
-import { computePortfolioEvidenceOverview } from '../src/types/portfolio.ts';
+import { clampStr, computePortfolioEvidenceOverview, sanitizeExternalUrl } from '../src/types/portfolio.ts';
 
 export type AiEnhanceTask = 'bio' | 'tagline' | 'project_summary' | 'skills';
 
@@ -39,6 +42,11 @@ export interface OpportunityExtractionResult {
 export interface RepresentativeChatTurn {
   role: 'user' | 'assistant';
   text: string;
+}
+
+export interface RepresentativeChatResponse {
+  reply: string;
+  citations: PortfolioChatCitation[];
 }
 
 function getClient(): GoogleGenAI {
@@ -259,7 +267,7 @@ export async function chatWithPortfolioRepresentative(input: {
   question: string;
   history?: RepresentativeChatTurn[];
   opportunityTitle?: string;
-}): Promise<string> {
+}): Promise<RepresentativeChatResponse> {
   const ai = getClient();
   const question = input.question.trim().slice(0, 500);
   if (question.length < 2) {
@@ -295,7 +303,7 @@ export async function chatWithPortfolioRepresentative(input: {
             .map((l) => `${l.name} ${l.percentage}%`)
             .join(', ')}`
         : '';
-      return `- ${pr.title} (${pr.year || 'N/A'}, ${pr.category || 'Project'}, Role: ${pr.role || 'Builder'}): ${pr.summary}${pr.outcome ? ` Outcome: ${pr.outcome}` : ''} Tech: ${pr.technologies.join(', ')}.${pr.liveUrl ? ` Live URL: ${pr.liveUrl}` : ''}${pr.repoUrl ? ` Repo URL: ${pr.repoUrl}` : ''}${ghNote}`;
+      return `- [id="${pr.id}"] ${pr.title} (${pr.year || 'N/A'}, ${pr.category || 'Project'}, Role: ${pr.role || 'Builder'}): ${pr.summary}${pr.outcome ? ` Outcome: ${pr.outcome}` : ''} Tech: ${pr.technologies.join(', ')}.${pr.liveUrl ? ` Live URL: ${pr.liveUrl}` : ''}${pr.repoUrl ? ` Repo URL: ${pr.repoUrl}` : ''}${ghNote}`;
     })
     .join('\n');
 
@@ -347,14 +355,187 @@ Booking URL: ${p.contact.bookingUrl || 'Not listed'}`;
 STRICT GROUNDING RULES:
 1. Answer ONLY using facts explicitly stated in the PUBLISHED PORTFOLIO DATA block below.
 2. NEVER invent skills, years of experience, client names, hourly rates, private analytics, unpublished drafts, or unstated project metrics.
-3. If a visitor asks about something not present in the published portfolio (such as pricing, salary expectations, or unlisted skills), candidly state that it is not listed on the published portfolio and invite them to reach out using the listed public contact email or booking link.
-4. Keep answers clear, professional, and concise (2 to 5 sentences, or brief bullet points when listing projects/skills). Distinguish between repository-checked / project-backed skills and declared-only skills when relevant.
+3. If a visitor asks about something not present in the published portfolio (such as pricing, salary expectations, or unlisted skills), candidly state that it is not listed on the published portfolio and invite them to reach out using the listed public contact email or inquiry form.
+4. Keep "reply" clear, professional, and concise (2 to 5 sentences, or brief bullet points when listing projects/skills). Distinguish between repository-checked / project-backed skills and declared-only skills when relevant.
+5. In "citations", return ONLY existing project IDs (e.g., "prj-1") from Published Projects that directly support your answer, along with a concise reason. Return an empty citations array if no specific project is referenced.
 
 ${publishedContext}`,
       thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          reply: { type: Type.STRING },
+          citations: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                projectId: { type: Type.STRING },
+                reason: { type: Type.STRING },
+              },
+              required: ['projectId', 'reason'],
+            },
+          },
+        },
+        required: ['reply', 'citations'],
+      },
     },
   });
 
-  return (response.text ?? '').trim();
+  const rawText = (response.text ?? '').trim();
+  const projectMap = new Map(p.projects.map((proj) => [proj.id, proj]));
+
+  try {
+    const parsed = JSON.parse(rawText) as {
+      reply?: string;
+      citations?: Array<{ projectId?: string; reason?: string }>;
+    };
+    const reply = (parsed.reply || '').trim() || rawText;
+    const seenIds = new Set<string>();
+    const citations: PortfolioChatCitation[] = (parsed.citations || [])
+      .filter((c): c is { projectId: string; reason?: string } => Boolean(c && typeof c.projectId === 'string'))
+      .map((c) => {
+        const proj = projectMap.get(c.projectId.trim());
+        if (!proj || seenIds.has(proj.id)) return null;
+        seenIds.add(proj.id);
+        return {
+          projectId: proj.id,
+          projectTitle: proj.title,
+          reason: clampStr(c.reason, 120) || 'Referenced published project',
+        };
+      })
+      .filter((item): item is PortfolioChatCitation => item !== null)
+      .slice(0, 4);
+
+    return { reply, citations };
+  } catch {
+    return { reply: rawText, citations: [] };
+  }
+}
+
+export async function importResumeContentWithAi(rawResumeText: string): Promise<ParsedResumeImport> {
+  const ai = getClient();
+  const cleanText = rawResumeText.trim().slice(0, 24000);
+  if (cleanText.length < 40) {
+    throw new Error('RESUME_TOO_SHORT');
+  }
+
+  const response = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: `Extract structured portfolio draft fields strictly from this resume / CV text:\n\n${cleanText}`,
+    config: {
+      systemInstruction:
+        'You parse resume/CV text into clean portfolio fields for FolioForge AI. Extract ONLY facts explicitly stated in the resume text. NEVER invent fake metrics, years, URLs, or skills not mentioned. Return empty strings for missing fields. Limit skills to 25 and projects to 8.',
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          fullName: { type: Type.STRING },
+          headline: { type: Type.STRING },
+          tagline: { type: Type.STRING },
+          bio: { type: Type.STRING },
+          location: { type: Type.STRING },
+          experienceYears: { type: Type.STRING },
+          educationOrFocus: { type: Type.STRING },
+          contactEmail: { type: Type.STRING },
+          contactGithub: { type: Type.STRING },
+          contactLinkedin: { type: Type.STRING },
+          contactWebsite: { type: Type.STRING },
+          skills: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                name: { type: Type.STRING },
+                category: { type: Type.STRING },
+                proficiency: { type: Type.STRING },
+                years: { type: Type.STRING },
+              },
+              required: ['name', 'category', 'proficiency'],
+            },
+          },
+          projects: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                title: { type: Type.STRING },
+                role: { type: Type.STRING },
+                year: { type: Type.STRING },
+                category: { type: Type.STRING },
+                summary: { type: Type.STRING },
+                outcome: { type: Type.STRING },
+                technologies: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                repoUrl: { type: Type.STRING },
+                liveUrl: { type: Type.STRING },
+              },
+              required: ['title', 'summary', 'technologies'],
+            },
+          },
+        },
+        required: ['fullName', 'skills', 'projects'],
+      },
+    },
+  });
+
+  const parsed = JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
+  const rawSkills = Array.isArray(parsed.skills) ? parsed.skills : [];
+  const rawProjects = Array.isArray(parsed.projects) ? parsed.projects : [];
+
+  const skills = rawSkills
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .slice(0, 25)
+    .map((item) => {
+      const prof = item.proficiency;
+      const proficiency: SkillProficiency =
+        prof === 'Core' || prof === 'Advanced' || prof === 'Working' ? prof : 'Core';
+      return {
+        name: clampStr(typeof item.name === 'string' ? item.name : '', 60),
+        category: clampStr(typeof item.category === 'string' ? item.category : 'Engineering', 50) || 'Engineering',
+        proficiency,
+        years: clampStr(typeof item.years === 'string' ? item.years : '', 24),
+      };
+    })
+    .filter((s) => s.name.length > 0);
+
+  const projects = rawProjects
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .slice(0, 8)
+    .map((item) => ({
+      title: clampStr(typeof item.title === 'string' ? item.title : '', 100),
+      role: clampStr(typeof item.role === 'string' ? item.role : '', 80),
+      year: clampStr(typeof item.year === 'string' ? item.year : '', 20),
+      category: clampStr(typeof item.category === 'string' ? item.category : 'Project', 50),
+      summary: clampStr(typeof item.summary === 'string' ? item.summary : '', 1200),
+      outcome: clampStr(typeof item.outcome === 'string' ? item.outcome : '', 300),
+      technologies: Array.isArray(item.technologies)
+        ? item.technologies.map((t) => clampStr(String(t), 40)).filter(Boolean).slice(0, 12)
+        : [],
+      repoUrl: sanitizeExternalUrl(typeof item.repoUrl === 'string' ? item.repoUrl : ''),
+      liveUrl: sanitizeExternalUrl(typeof item.liveUrl === 'string' ? item.liveUrl : ''),
+    }))
+    .filter((p) => p.title.length > 0);
+
+  return {
+    fullName: clampStr(typeof parsed.fullName === 'string' ? parsed.fullName : '', 80),
+    headline: clampStr(typeof parsed.headline === 'string' ? parsed.headline : '', 120),
+    tagline: clampStr(typeof parsed.tagline === 'string' ? parsed.tagline : '', 240),
+    bio: clampStr(typeof parsed.bio === 'string' ? parsed.bio : '', 1500),
+    location: clampStr(typeof parsed.location === 'string' ? parsed.location : '', 80),
+    experienceYears: clampStr(typeof parsed.experienceYears === 'string' ? parsed.experienceYears : '', 40),
+    educationOrFocus: clampStr(typeof parsed.educationOrFocus === 'string' ? parsed.educationOrFocus : '', 140),
+    skills,
+    projects,
+    contactEmail: clampStr(typeof parsed.contactEmail === 'string' ? parsed.contactEmail : '', 120),
+    contactGithub: sanitizeExternalUrl(typeof parsed.contactGithub === 'string' ? parsed.contactGithub : ''),
+    contactLinkedin: sanitizeExternalUrl(typeof parsed.contactLinkedin === 'string' ? parsed.contactLinkedin : ''),
+    contactWebsite: sanitizeExternalUrl(typeof parsed.contactWebsite === 'string' ? parsed.contactWebsite : ''),
+    isMock: false,
+  };
 }
 

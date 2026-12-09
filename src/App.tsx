@@ -10,11 +10,13 @@ import {
   fetchOwnerPortfolio,
   fetchPublicPortfolioDetailBySlug,
   initializePortfolioFromDraft,
+  publishUpdatedSnapshotTransaction,
   setPortfolioPublishedTransaction,
   syncUserAccount,
   trackPublicEngagementEvent,
   type PublicPortfolioLookupResult,
 } from './lib/portfolioService';
+import { applyRouteSeo } from './lib/seo';
 import {
   createDefaultGuestDraft,
   type PortfolioData,
@@ -199,6 +201,29 @@ export default function App() {
     };
   }, [publicSlug]);
 
+  // Apply dynamic per-route SEO metadata & JSON-LD
+  useEffect(() => {
+    if (publicSlug) {
+      if (publicLoading) return;
+      if (publicResult) {
+        applyRouteSeo({
+          mode: 'public',
+          portfolio: publicResult.portfolio,
+          isTailored: publicResult.isTailored,
+          opportunityTitle: publicResult.tailoredMeta?.opportunityTitle,
+        });
+      } else {
+        applyRouteSeo({ mode: 'notfound' });
+      }
+      return;
+    }
+    if (pathname.startsWith('/studio')) {
+      applyRouteSeo({ mode: 'studio' });
+      return;
+    }
+    applyRouteSeo({ mode: 'landing' });
+  }, [pathname, publicSlug, publicLoading, publicResult]);
+
   // Record a genuine public portfolio view once auth state settles (excluding owner visits)
   useEffect(() => {
     if (!authReady || !publicResult || !publicSlug) return;
@@ -233,6 +258,13 @@ export default function App() {
     setUser(null);
     setStudioPortfolio(loadGuestDraft());
     navigate('/');
+  };
+
+  const handlePublishUpdatedSnapshot = async () => {
+    if (!user) return studioPortfolio;
+    const updated = await publishUpdatedSnapshotTransaction(user.id, studioPortfolio.slug);
+    setStudioPortfolio(updated);
+    return updated;
   };
 
   // Route 1: Public Portfolio (/p/:slug)
@@ -346,6 +378,7 @@ export default function App() {
           portfolio={studioPortfolio}
           onChangePortfolio={setStudioPortfolio}
           onPortfolioSaved={setStudioPortfolio}
+          onPublishUpdatedSnapshot={handlePublishUpdatedSnapshot}
           onRequireAuth={(msg, action) => {
             setAuthContextMsg(msg);
             pendingActionRef.current = action || null;

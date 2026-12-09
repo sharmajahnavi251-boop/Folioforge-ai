@@ -1,10 +1,12 @@
 import type {
   ExtractedRequirementSkill,
   GitHubRepoEvidence,
+  ParsedResumeImport,
+  PortfolioChatCitation,
   PortfolioData,
   SkillProficiency,
 } from '../types/portfolio';
-import { computePortfolioEvidenceOverview } from '../types/portfolio';
+import { clampStr, computePortfolioEvidenceOverview, sanitizeExternalUrl } from '../types/portfolio';
 import { auth } from './firebase';
 
 export class AiServiceError extends Error {
@@ -220,7 +222,12 @@ export async function sendRepresentativeChatMessage(input: {
   slug: string;
   question: string;
   history: RepresentativeChatTurnPayload[];
-}): Promise<{ reply: string; portfolioName: string; slug: string }> {
+}): Promise<{
+  reply: string;
+  citations: PortfolioChatCitation[];
+  portfolioName: string;
+  slug: string;
+}> {
   const res = await fetch('/api/public/portfolio-chat', {
     method: 'POST',
     headers: {
@@ -235,6 +242,7 @@ export async function sendRepresentativeChatMessage(input: {
     code?: string;
     retryAfterSeconds?: number;
     reply?: string;
+    citations?: PortfolioChatCitation[];
     portfolioName?: string;
     slug?: string;
   } = {};
@@ -254,8 +262,88 @@ export async function sendRepresentativeChatMessage(input: {
 
   return {
     reply: String(parsed.reply || ''),
+    citations: Array.isArray(parsed.citations) ? parsed.citations : [],
     portfolioName: String(parsed.portfolioName || ''),
     slug: String(parsed.slug || input.slug),
+  };
+}
+
+export async function importResumeWithAi(resumeText: string): Promise<ParsedResumeImport> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new AiServiceError('Please sign in with Google to run AI resume extraction.', 'AUTH_REQUIRED');
+  }
+  const idToken = await user.getIdToken();
+  const res = await fetch('/api/ai/resume-import', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ resumeText }),
+  });
+
+  const text = await res.text();
+  let parsed: { error?: string; code?: string } & Record<string, unknown> = {};
+  try {
+    parsed = text ? (JSON.parse(text) as typeof parsed) : {};
+  } catch {
+    parsed = {};
+  }
+
+  if (!res.ok) {
+    throw new AiServiceError(
+      typeof parsed.error === 'string' ? parsed.error : `Resume extraction failed (${res.status})`,
+      typeof parsed.code === 'string' ? parsed.code : undefined,
+    );
+  }
+
+  return parsed as unknown as ParsedResumeImport;
+}
+
+export async function submitPublicClientInquiry(input: {
+  slug: string;
+  senderName: string;
+  senderEmail: string;
+  companyOrRole?: string;
+  projectScope?: string;
+  budgetOrTimeline?: string;
+  message: string;
+  website?: string;
+}): Promise<{ received: boolean; id: string; recipientName?: string; note?: string }> {
+  const res = await fetch('/api/public/inquiry', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+
+  const text = await res.text();
+  let parsed: {
+    error?: string;
+    code?: string;
+    received?: boolean;
+    id?: string;
+    recipientName?: string;
+    note?: string;
+  } = {};
+  try {
+    parsed = text ? (JSON.parse(text) as typeof parsed) : {};
+  } catch {
+    parsed = {};
+  }
+
+  if (!res.ok) {
+    throw new AiServiceError(
+      typeof parsed.error === 'string' ? parsed.error : `Inquiry failed (${res.status})`,
+      typeof parsed.code === 'string' ? parsed.code : undefined,
+    );
+  }
+
+  return {
+    received: Boolean(parsed.received),
+    id: String(parsed.id || ''),
+    recipientName: parsed.recipientName,
+    note: parsed.note,
   };
 }
 
@@ -391,10 +479,48 @@ export function buildExplicitMockOpportunityExtraction(
   };
 }
 
+export function buildExplicitMockResumeImport(rawResumeText: string): ParsedResumeImport {
+  const clean = rawResumeText.trim();
+  const lines = clean.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const firstLine = lines[0] || '';
+  const emailMatch = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.exec(clean);
+  const githubMatch = /https?:\/\/github\.com\/[A-Za-z0-9_-]+/i.exec(clean);
+  const linkedinMatch = /https?:\/\/(?:www\.)?linkedin\.com\/in\/[A-Za-z0-9_-]+/i.exec(clean);
+
+  const extractedSkills = KNOWN_REQUIREMENT_TOKENS.filter((entry) => entry.pattern.test(clean)).map(
+    (entry) => ({
+      name: entry.label,
+      category: entry.category,
+      proficiency: 'Core' as SkillProficiency,
+      years: '',
+    }),
+  );
+
+  return {
+    fullName:
+      firstLine && firstLine.length <= 60 && !firstLine.includes('@') && !firstLine.startsWith('http')
+        ? clampStr(firstLine, 80)
+        : '',
+    headline: lines[1] && lines[1].length <= 100 && !lines[1].includes('@') ? clampStr(lines[1], 120) : '',
+    tagline: '',
+    bio: clampStr(clean.slice(0, 600), 1500),
+    location: '',
+    experienceYears: '',
+    educationOrFocus: '',
+    skills: extractedSkills.slice(0, 15),
+    projects: [],
+    contactEmail: emailMatch ? clampStr(emailMatch[0], 120) : '',
+    contactGithub: githubMatch ? sanitizeExternalUrl(githubMatch[0]) : '',
+    contactLinkedin: linkedinMatch ? sanitizeExternalUrl(linkedinMatch[0]) : '',
+    contactWebsite: '',
+    isMock: true,
+  };
+}
+
 export function buildExplicitMockRepresentativeReply(
   portfolio: PortfolioData,
   question: string,
-): { reply: string; isMock: true } {
+): { reply: string; citations: PortfolioChatCitation[]; isMock: true } {
   const q = question.toLowerCase();
   const overview = computePortfolioEvidenceOverview(portfolio);
 
@@ -409,6 +535,7 @@ export function buildExplicitMockRepresentativeReply(
       .join(' ');
     return {
       isMock: true,
+      citations: [],
       reply:
         contactParts ||
         `[Offline Sample Reply] ${portfolio.profile.fullName} has not listed direct contact channels on this portfolio yet.`,
@@ -416,8 +543,8 @@ export function buildExplicitMockRepresentativeReply(
   }
 
   if (/\bproject\b|\bwork\b|\bbuilt\b|\bcase study\b|\bgithub\b/.test(q)) {
-    const topProjects = portfolio.projects
-      .slice(0, 3)
+    const featured = portfolio.projects.slice(0, 3);
+    const topProjects = featured
       .map(
         (p) =>
           `${p.title} (${p.year || 'Recent'}${p.outcome ? ` — ${p.outcome}` : ''})`,
@@ -425,8 +552,13 @@ export function buildExplicitMockRepresentativeReply(
       .join('; ');
     return {
       isMock: true,
+      citations: featured.map((p) => ({
+        projectId: p.id,
+        projectTitle: p.title,
+        reason: p.outcome || 'Published portfolio case study',
+      })),
       reply: topProjects
-        ? `[Offline Sample Reply] Featured published projects by ${portfolio.profile.fullName}: ${topProjects}. Click any project card on this page to inspect links and GitHub evidence.`
+        ? `[Offline Sample Reply] Featured published projects by ${portfolio.profile.fullName}: ${topProjects}. Click any cited project below or on this page to inspect links and GitHub evidence.`
         : `[Offline Sample Reply] No published project case studies are listed on ${portfolio.profile.fullName}'s portfolio yet.`,
     };
   }
@@ -436,8 +568,19 @@ export function buildExplicitMockRepresentativeReply(
       .filter((r) => r.tier !== 'declared')
       .map((r) => `${r.skill.name} (${r.tier === 'repo_checked' ? 'repo-checked' : 'project-backed'})`)
       .slice(0, 6);
+    const firstBackedProject = overview.records.find((r) => r.projectsWithProof.length > 0)
+      ?.projectsWithProof[0];
     return {
       isMock: true,
+      citations: firstBackedProject
+        ? [
+            {
+              projectId: firstBackedProject.id,
+              projectTitle: firstBackedProject.title,
+              reason: 'Demonstrates verified portfolio skills',
+            },
+          ]
+        : [],
       reply:
         backed.length > 0
           ? `[Offline Sample Reply] ${overview.coveredCount}/${overview.totalSkills} skills on this portfolio have linked project evidence, including: ${backed.join(', ')}.`
@@ -447,7 +590,9 @@ export function buildExplicitMockRepresentativeReply(
 
   return {
     isMock: true,
-    reply: `[Offline Sample Reply] ${portfolio.profile.fullName} is a ${portfolio.profile.headline} with ${portfolio.projects.length} published project(s) and ${overview.coveredCount}/${overview.totalSkills} evidence-backed skills. Ask about specific projects, tech stack, or how to get in touch.`,
+    citations: [],
+    reply: `[Offline Sample Reply] ${portfolio.profile.fullName} is a ${portfolio.profile.headline || 'freelancer'} with ${portfolio.projects.length} published project(s) and ${overview.coveredCount}/${overview.totalSkills} evidence-backed skills. Ask about specific projects, tech stack, or how to get in touch.`,
   };
 }
+
 
